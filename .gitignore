@@ -1,0 +1,15 @@
+# Local credentials and configuration
+.env
+.env.*
+*.pem
+*.key
+*.local.md
+
+# Local/editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+__pycache__/
+node_modules/
+dist/
