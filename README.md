@@ -25,19 +25,20 @@ git clone https://github.com/vayneluo/agent-toolbox.git
 cd agent-toolbox
 ```
 
-以下用 Codex 演示安装。选择一个 Skill，把**整个目录**复制到工具对应的 Skills 目录。项目示例会随目录一起安装。
+以下用 Codex 演示安装。把 Skill 目录链接到工具对应的 Skills 目录。这样本机使用仓库里的同一份文件，拉取更新后，Skill 和参考文件会一起更新。
 
 ### Windows PowerShell
 
 ```powershell
 $skillsDir = Join-Path $HOME '.agents/skills'
 $target = Join-Path $skillsDir 'jira-issue-delivery'
+$source = (Resolve-Path -LiteralPath './skills/jira-issue-delivery').Path
 
 if (Test-Path -LiteralPath $target) {
   throw "已安装 $target，请先比较现有版本。"
 }
 New-Item -ItemType Directory -Force -Path $skillsDir | Out-Null
-Copy-Item -LiteralPath './skills/jira-issue-delivery' -Destination $target -Recurse
+New-Item -ItemType Junction -Path $target -Target $source | Out-Null
 ```
 
 ### macOS 和 Linux
@@ -45,17 +46,18 @@ Copy-Item -LiteralPath './skills/jira-issue-delivery' -Destination $target -Recu
 ```sh
 skills_dir="$HOME/.agents/skills"
 target="$skills_dir/jira-issue-delivery"
+source_dir="$(pwd -P)/skills/jira-issue-delivery"
 
 if [ -e "$target" ] || [ -L "$target" ]; then
   printf '已安装 %s，请先比较现有版本。\n' "$target" >&2
 else
-  mkdir -p "$skills_dir" && cp -R 'skills/jira-issue-delivery' "$target"
+  mkdir -p "$skills_dir" && ln -s "$source_dir" "$target"
 fi
 ```
 
 安装后，在 Codex 里输入 `$jira-issue-delivery`，再附上单据链接、单号或截图。若列表还没刷新，重启 Codex 后再试。使用 Jira 的电脑需要连接有权限的 Jira 账号。
 
-更新时先在仓库执行 `git pull --ff-only`。如果是用复制方式安装，比较本机与仓库版本，保留本机修改后再用仓库里的目录更新。
+更新时在仓库执行 `git pull --ff-only`。用目录链接安装的 Skill 会使用更新后的文件。如果此前是复制安装，先比较本机与仓库版本，保留本机修改后再建立链接。
 
 ## 沉淀新的 Skill
 
