@@ -14,14 +14,21 @@ import contextlib
 import datetime as dt
 import hashlib
 import html as html_lib
+import http.server
 import io
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +55,7 @@ SKILL_HARD_LINE_LIMIT = 150
 STALE_DAYS = 30
 CORE_ENGINE_SKILLS: tuple[str, ...] = (
     "ask-agent-rsi",
+    "rsi-console",
     "rsi-steward",
     "openui-workbench",
     "jira-issue-delivery",
@@ -57,6 +65,11 @@ CORE_OUI_TEMPLATES: tuple[str, ...] = (
     "architecture-tradeoff.oui",
     "ui-refactor-sandbox.oui",
     "rsi-batch-review.oui",
+)
+CORE_CONSOLE_ASSETS: tuple[str, ...] = (
+    "index.html",
+    "console.css",
+    "console.js",
 )
 
 PLUGIN_NAME = "agent-rsi"
@@ -136,8 +149,10 @@ engine/
 catalog.md
 sandboxes/*.html
 learning/dashboard.html
+learning/console.html
 *.tmp
 .selftest-*
+.console-*
 .DS_Store
 Thumbs.db
 """
@@ -191,6 +206,7 @@ LOCAL_SUFFIXES: tuple[str, ...] = (
 )
 PREFERRED_SKILL_ORDER: tuple[str, ...] = (
     "ask-agent-rsi",
+    "rsi-console",
     "rsi-steward",
     "openui-workbench",
     "jira-issue-delivery",
@@ -847,7 +863,7 @@ def collect_openui_templates(engine_root: Path) -> list[dict[str, Any]]:
 def _format_subparser_usage(cmd_name: str, subp: argparse.ArgumentParser) -> str:
     parts = [f"rsi.py {cmd_name}"]
     for act in subp._actions:  # noqa: SLF001
-        if isinstance(act, argparse._HelpAction):  # noqa: SLF001
+        if isinstance(act, argparse._HelpAction) or act.help == argparse.SUPPRESS:  # noqa: SLF001
             continue
         if not act.option_strings:
             label = str(act.metavar or act.dest)
@@ -3244,6 +3260,9 @@ def run_selftest(
     for tpl in CORE_OUI_TEMPLATES:
         if not (engine_root / "templates" / "openui" / tpl).exists():
             missing_engine.append(f"templates/openui/{tpl}")
+    for asset in CORE_CONSOLE_ASSETS:
+        if not (engine_root / "templates" / "console" / asset).exists():
+            missing_engine.append(f"templates/console/{asset}")
     tracked_local = [
         rel for rel in list_tracked_files(engine_root) if is_local_private_file(Path(rel))
     ]
@@ -3663,6 +3682,84 @@ def cmd_selftest(
 # ---------------------------------------------------------------------------
 
 
+def _parse_wininet_proxy_server(raw_server: str) -> str | None:
+    text = (raw_server or "").strip()
+    if not text:
+        return None
+
+    def _normalize_url(val: str, default_scheme: str = "http") -> str | None:
+        cleaned = val.strip().rstrip("/")
+        if not cleaned or any(ch.isspace() for ch in cleaned):
+            return None
+        if "://" in cleaned:
+            return cleaned
+        return f"{default_scheme}://{cleaned}"
+
+    if "=" in text:
+        proto_map: dict[str, str] = {}
+        for part in re.split(r"[;\r\n]+", text):
+            item = part.strip()
+            if "=" not in item:
+                continue
+            k, v = item.split("=", 1)
+            key = k.strip().lower()
+            val = v.strip()
+            if key and val:
+                proto_map[key] = val
+        for proto, scheme in (
+            ("https", "http"),
+            ("http", "http"),
+            ("socks5", "socks5"),
+            ("socks", "socks5"),
+        ):
+            if proto in proto_map:
+                parsed = _normalize_url(proto_map[proto], scheme)
+                if parsed:
+                    return parsed
+        return None
+
+    return _normalize_url(text, "http")
+
+
+def _read_wininet_proxy_settings() -> tuple[int, str] | None:
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            server, _ = winreg.QueryValueEx(key, "ProxyServer")
+            return int(enabled), str(server or "")
+    except (ImportError, OSError, ValueError, TypeError):
+        return None
+
+
+def _detect_windows_system_proxy() -> str | None:
+    settings = _read_wininet_proxy_settings()
+    if not settings:
+        return None
+    enabled, raw_server = settings
+    if enabled != 1:
+        return None
+    return _parse_wininet_proxy_server(raw_server)
+
+
+def _has_explicit_proxy_env() -> bool:
+    for env_key in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ):
+        if os.environ.get(env_key, "").strip():
+            return True
+    return False
+
+
 def _run_git(engine_root: Path, git_args: list[str]) -> tuple[int, str, str]:
     try:
         proc = subprocess.run(
@@ -3782,9 +3879,34 @@ def cmd_update(
                 if args.dry_run:
                     git_info["note"] = f"[dry-run] git -C {engine_root} pull --ff-only"
                 else:
+                    used_proxy: str | None = None
                     rc_pull, out_pull, err_pull = _run_git(
                         engine_root, ["pull", "--ff-only"]
                     )
+                    if rc_pull != 0 and not _has_explicit_proxy_env():
+                        sys_proxy = _detect_windows_system_proxy()
+                        if sys_proxy:
+                            rc_retry, out_retry, err_retry = _run_git(
+                                engine_root,
+                                [
+                                    "-c",
+                                    f"http.proxy={sys_proxy}",
+                                    "-c",
+                                    f"https.proxy={sys_proxy}",
+                                    "pull",
+                                    "--ff-only",
+                                ],
+                            )
+                            if rc_retry == 0:
+                                rc_pull, out_pull, err_pull = rc_retry, out_retry, err_retry
+                                used_proxy = sys_proxy
+                            else:
+                                out_pull = "\n".join(
+                                    p.strip() for p in (out_pull, out_retry) if p.strip()
+                                )
+                                err_pull = "\n".join(
+                                    p.strip() for p in (err_pull, err_retry) if p.strip()
+                                )
                     pull_output = "\n".join(
                         part.strip() for part in (out_pull, err_pull) if part.strip()
                     )
@@ -3805,13 +3927,20 @@ def cmd_update(
                     git_info["changed"] = bool(
                         before_head and after_head and before_head != after_head
                     )
+                    proxy_suffix = (
+                        f" (via Windows system proxy {used_proxy})"
+                        if used_proxy
+                        else ""
+                    )
+                    if used_proxy:
+                        git_info["proxyFallback"] = used_proxy
                     if git_info["changed"]:
                         git_info["note"] = (
-                            f"fast-forwarded engine: {before_head} -> {after_head}"
+                            f"fast-forwarded engine: {before_head} -> {after_head}{proxy_suffix}"
                         )
                     else:
                         git_info["note"] = (
-                            f"engine already up to date ({after_head or before_head or 'HEAD'})"
+                            f"engine already up to date ({after_head or before_head or 'HEAD'}){proxy_suffix}"
                         )
 
                     rsi_script_after = (
@@ -5144,6 +5273,7 @@ th {{ font: 600 11px/1.2 var(--mono); color: var(--muted); background: var(--sur
           <option value="confirmed">个人经验库（observations.jsonl）</option>
           <option value="rules/personal.md">个人协作偏好（rules/personal.md）</option>
           <option value="skills/ask-agent-rsi/SKILL.md">Skill · ask-agent-rsi</option>
+          <option value="skills/rsi-console/SKILL.md">Skill · rsi-console</option>
           <option value="skills/jira-issue-delivery/SKILL.md">Skill · jira-issue-delivery</option>
           <option value="skills/rsi-steward/SKILL.md">Skill · rsi-steward</option>
           <option value="skills/openui-workbench/SKILL.md">Skill · openui-workbench</option>
@@ -5200,6 +5330,1070 @@ def cmd_dashboard(
     html_text = build_dashboard_html(engine_root, rsi_home=rsi_home, home_dir=home_dir)
     write_text(out_path, html_text)
     print(f"[dashboard] generated {out_path}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: console (Dual-Mode Local 127.0.0.1 Control Center & Snapshot)
+# ---------------------------------------------------------------------------
+
+CONSOLE_BINARY_SUFFIXES: frozenset[str] = frozenset(
+    {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".pyc", ".zip"}
+)
+
+
+def _classify_console_file(rel_posix: str) -> str:
+    if rel_posix.startswith("sandboxes/") and rel_posix.endswith(".html"):
+        return "sandbox_html"
+    if rel_posix.endswith(".jsonl"):
+        return "jsonl"
+    if rel_posix.endswith(".json"):
+        return "json"
+    if rel_posix.endswith(".oui"):
+        return "oui"
+    if rel_posix.endswith(".md"):
+        return "markdown"
+    return "text"
+
+
+def _resolve_safe_console_file(
+    scope: str, raw_rel: str, engine_root: Path, rsi_home: Path
+) -> tuple[Path | None, str | None, int, str]:
+    if scope not in ("personal", "engine"):
+        return None, None, 400, "invalid scope"
+    cleaned = (raw_rel or "").strip()
+    if (
+        not cleaned
+        or "\x00" in cleaned
+        or cleaned.startswith(("/", "\\"))
+        or ":" in cleaned
+    ):
+        return None, None, 400, "invalid relative path"
+    parts = [p for p in cleaned.replace("\\", "/").split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        return None, None, 403, "path traversal forbidden"
+    for part in parts:
+        if (
+            part in SKIP_DIRS
+            or part.startswith((".console-", ".selftest-"))
+            or part.endswith(".tmp")
+        ):
+            return None, None, 403, "restricted internal file"
+    if scope == "personal" and parts[0] == "engine":
+        return None, None, 403, "engine directory excluded from personal scope"
+
+    base_dir = rsi_home.resolve() if scope == "personal" else engine_root.resolve()
+    candidate = (base_dir / Path(*parts)).resolve()
+    if candidate == base_dir or not is_same_or_subpath(candidate, base_dir):
+        return None, None, 403, "path escapes scope root"
+    if scope == "personal" and is_same_or_subpath(candidate, engine_root.resolve()):
+        return None, None, 403, "path enters engine root"
+    if candidate.suffix.lower() in CONSOLE_BINARY_SUFFIXES:
+        return None, None, 400, "binary file preview unsupported"
+    if not candidate.is_file():
+        return None, None, 404, "file not found"
+    return candidate, "/".join(parts), 200, "ok"
+
+
+def collect_console_files(
+    engine_root: Path, rsi_home: Path
+) -> dict[str, list[dict[str, Any]]]:
+    eng_resolved = engine_root.resolve()
+    rsi_resolved = rsi_home.resolve()
+    per_file_cap = 48 * 1024
+    total_cap = 310 * 1024
+    used_preview_bytes = 0
+
+    def _build_entry(scope: str, fpath: Path, rel_posix: str) -> dict[str, Any] | None:
+        nonlocal used_preview_bytes
+        try:
+            st = fpath.stat()
+            raw = fpath.read_bytes()[: per_file_cap + 1]
+        except OSError:
+            return None
+        if b"\x00" in raw[:4096]:
+            return None
+        size_bytes = int(st.st_size)
+        mtime_str = dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+        kind = _classify_console_file(rel_posix)
+        writable = bool(scope == "personal" and rel_posix == "rules/personal.md")
+
+        preview_text = ""
+        preview_truncated = size_bytes > 0
+        remain = total_cap - used_preview_bytes
+        if remain > 512:
+            take = min(len(raw), per_file_cap, remain)
+            preview_text = raw[:take].decode("utf-8", errors="replace")
+            preview_truncated = size_bytes > take
+            used_preview_bytes += take
+
+        badge = kind
+        if writable:
+            badge = "可编辑"
+        elif kind == "jsonl":
+            line_cnt = sum(1 for ln in preview_text.splitlines() if ln.strip())
+            badge = f"{line_cnt}{'+' if preview_truncated else ''} 条"
+        elif kind == "sandbox_html":
+            badge = "交互沙盘"
+        elif rel_posix.endswith("SKILL.md") and not preview_truncated:
+            badge = f"{len(preview_text.splitlines())} 行"
+
+        return {
+            "scope": scope,
+            "path": rel_posix,
+            "sizeBytes": size_bytes,
+            "mtime": mtime_str,
+            "writable": writable,
+            "kind": kind,
+            "badge": badge,
+            "preview": preview_text,
+            "previewTruncated": preview_truncated,
+        }
+
+    personal_candidates: list[tuple[int, str, Path]] = []
+    if rsi_resolved.is_dir():
+        for dirpath, dirnames, filenames in os.walk(rsi_resolved):
+            dp = Path(dirpath)
+            dirnames[:] = sorted(
+                d
+                for d in dirnames
+                if d not in SKIP_DIRS
+                and d != "engine"
+                and not d.startswith((".console-", ".selftest-"))
+                and not is_same_or_subpath(dp / d, eng_resolved)
+            )
+            for fname in sorted(filenames):
+                if (
+                    fname in (".gitignore", ".DS_Store", "Thumbs.db")
+                    or fname.startswith((".console-", ".selftest-"))
+                    or fname.endswith(".tmp")
+                ):
+                    continue
+                fpath = dp / fname
+                if fpath.suffix.lower() in CONSOLE_BINARY_SUFFIXES or not fpath.is_file():
+                    continue
+                rel = fpath.relative_to(rsi_resolved).as_posix()
+                if rel in ("learning/console.html", "learning/dashboard.html"):
+                    continue
+                prio = 5
+                if rel == "rules/personal.md":
+                    prio = 0
+                elif rel in ("config.json", "README.md"):
+                    prio = 1
+                elif rel.startswith("learning/"):
+                    prio = 2
+                elif rel.startswith("skills/"):
+                    prio = 3
+                elif rel == "catalog.md":
+                    prio = 4
+                elif rel.startswith("sandboxes/"):
+                    prio = 6
+                personal_candidates.append((prio, rel, fpath))
+
+    personal_candidates.sort(key=lambda t: (t[0], t[1]))
+    personal_entries = [
+        ent
+        for _, rel, fp in personal_candidates
+        if (ent := _build_entry("personal", fp, rel)) is not None
+    ]
+
+    engine_paths: list[Path] = []
+    if (eng_resolved / "rules").is_dir():
+        engine_paths.extend(sorted((eng_resolved / "rules").glob("*.md")))
+    if (eng_resolved / "skills").is_dir():
+        for sk_dir in sorted(p for p in (eng_resolved / "skills").iterdir() if p.is_dir()):
+            sk_md = sk_dir / "SKILL.md"
+            if sk_md.is_file():
+                engine_paths.append(sk_md)
+            ref_dir = sk_dir / "references"
+            if ref_dir.is_dir():
+                engine_paths.extend(sorted(p for p in ref_dir.rglob("*") if p.is_file()))
+    if (eng_resolved / "templates" / "openui").is_dir():
+        engine_paths.extend(sorted((eng_resolved / "templates" / "openui").glob("*.oui")))
+    for rel_item in ("learning/observations.jsonl", "learning/inbox.md"):
+        cand = eng_resolved / rel_item
+        if cand.is_file():
+            engine_paths.append(cand)
+
+    engine_entries = [
+        ent
+        for fp in engine_paths
+        if (
+            ent := _build_entry(
+                "engine", fp, fp.relative_to(eng_resolved).as_posix()
+            )
+        )
+        is not None
+    ]
+    return {"personal": personal_entries, "engine": engine_entries}
+
+
+def _collect_engine_git_meta(engine_root: Path) -> dict[str, Any]:
+    if not (engine_root / ".git").exists():
+        return {"isGitRepo": False, "head": None, "clean": True, "dirtyCount": 0}
+    rc_h, out_h, _ = _run_git(engine_root, ["rev-parse", "--short", "HEAD"])
+    rc_s, out_s, _ = _run_git(engine_root, ["status", "--porcelain"])
+    head = out_h.strip() if rc_h == 0 and out_h.strip() else None
+    dirty_lines = (
+        [ln for ln in out_s.splitlines() if ln.strip()] if rc_s == 0 else []
+    )
+    return {
+        "isGitRepo": True,
+        "head": head,
+        "clean": len(dirty_lines) == 0,
+        "dirtyCount": len(dirty_lines),
+    }
+
+
+def _escape_json_for_html_script(payload: dict[str, Any]) -> str:
+    return (
+        json.dumps(payload, ensure_ascii=False)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def build_console_payload(
+    engine_root: Path,
+    home_dir: Path,
+    rsi_home: Path,
+    project_dir: Path | None = None,
+    mode: str = "snapshot",
+    api_token: str | None = None,
+    orca_mode: bool = False,
+    selftest_report: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    eng_resolved = engine_root.resolve()
+    rsi_resolved = rsi_home.resolve()
+    home_resolved = home_dir.resolve()
+
+    status_rep = build_status_report(eng_resolved, home_resolved, rsi_resolved)
+    catalog_rep = build_catalog_report(
+        eng_resolved, home_resolved, rsi_resolved, project_dir
+    )
+    selftest_rep = (
+        selftest_report
+        if selftest_report is not None
+        else run_selftest(eng_resolved, home_resolved, rsi_resolved)
+    )
+
+    mount_paths = {
+        "agy": str(home_resolved / ".gemini" / "config" / "plugins" / PLUGIN_NAME),
+        "codex": str(home_resolved / ".agents" / "skills"),
+        "claude": str(home_resolved / ".claude" / "skills"),
+        "cursor": str(home_resolved / ".cursor" / "plugins" / "local" / PLUGIN_NAME),
+    }
+    enriched_agents: dict[str, Any] = {}
+    for ag_key, ag_info in status_rep["agents"].items():
+        enriched_agents[ag_key] = {
+            **ag_info,
+            "mountPath": mount_paths.get(ag_key, ""),
+        }
+
+    engine_rule_bytes = sum(int(r.get("bytes", 0)) for r in status_rep["rules"])
+    personal_active_bytes = sum(
+        int(r.get("bytes", 0)) for r in status_rep["personalSpace"]["personalRules"]
+    )
+    pers_rule_file = rsi_resolved / "rules" / "personal.md"
+    personal_raw_bytes = (
+        len(pers_rule_file.read_bytes()) if pers_rule_file.is_file() else 0
+    )
+
+    return {
+        "ok": True,
+        "generatedAt": dt.datetime.now().replace(microsecond=0).isoformat(),
+        "mode": mode,
+        "orcaMode": bool(orca_mode),
+        "version": VERSION,
+        "apiToken": api_token if mode == "live" else None,
+        "engineRoot": str(eng_resolved),
+        "rsiHome": str(rsi_resolved),
+        "git": _collect_engine_git_meta(eng_resolved),
+        "selftest": selftest_rep,
+        "configuredAgents": _read_configured_agents(rsi_resolved),
+        "agents": enriched_agents,
+        "status": status_rep,
+        "catalog": catalog_rep,
+        "files": collect_console_files(eng_resolved, rsi_resolved),
+        "ledgers": {
+            "personalStaged": read_jsonl(rsi_resolved / "learning" / "staged.jsonl"),
+            "personalConfirmed": read_jsonl(
+                rsi_resolved / "learning" / "observations.jsonl"
+            ),
+            "enginePublic": read_jsonl(
+                eng_resolved / "learning" / "observations.jsonl"
+            ),
+        },
+        "budgets": {
+            "ruleByteLimit": RULE_BYTE_LIMIT,
+            "skillSoftLineLimit": SKILL_SOFT_LINE_LIMIT,
+            "skillHardLineLimit": SKILL_HARD_LINE_LIMIT,
+            "staleDays": STALE_DAYS,
+            "engineRuleBytes": engine_rule_bytes,
+            "personalRuleRawBytes": personal_raw_bytes,
+            "personalRuleActiveBytes": personal_active_bytes,
+            "combinedRuleBytes": engine_rule_bytes + personal_active_bytes,
+        },
+    }
+
+
+def assemble_console_html(
+    engine_root: Path,
+    payload: dict[str, Any],
+    title: str = "AgentRSI 可视化控制台",
+    orca_mode: bool = False,
+) -> str:
+    tpl_dir = engine_root.resolve() / "templates" / "console"
+    skeleton = read_text(tpl_dir / "index.html")
+    css_text = read_text(tpl_dir / "console.css")
+    js_text = read_text(tpl_dir / "console.js")
+    safe_json = _escape_json_for_html_script(payload)
+
+    replacements = {
+        "__CONSOLE_TITLE__": html_lib.escape(title, quote=True),
+        "__CONSOLE_BODY_CLASS__": "is-orca" if orca_mode else "",
+        "/*__CONSOLE_CSS__*/": css_text,
+        "__CONSOLE_DATA_JSON__": safe_json,
+        "/*__CONSOLE_JS__*/": js_text,
+    }
+    pattern = re.compile("|".join(re.escape(k) for k in replacements))
+    return pattern.sub(lambda m: replacements[m.group(0)], skeleton)
+
+
+class _ConsoleHTTPServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = False
+
+
+def create_console_http_server(
+    engine_root: Path,
+    home_dir: Path,
+    rsi_home: Path,
+    project_dir: Path | None = None,
+    port: int = 0,
+    token: str | None = None,
+    idle_timeout: int = 1800,
+) -> tuple[_ConsoleHTTPServer, dict[str, Any]]:
+    eng_resolved = engine_root.resolve()
+    home_resolved = home_dir.resolve()
+    rsi_resolved = rsi_home.resolve()
+    proj_resolved = project_dir.resolve() if project_dir is not None else None
+    session_token = token or secrets.token_urlsafe(24)
+
+    ctx: dict[str, Any] = {
+        "lock": threading.Lock(),
+        "token": session_token,
+        "last_activity": time.monotonic(),
+        "idle_timeout": max(5, int(idle_timeout)),
+        "shutdown_event": threading.Event(),
+        "cached_selftest": None,
+        "port": 0,
+    }
+
+    def _sync_auto_locked() -> dict[str, Any]:
+        sync_agents, resolved_agents, _ = _parse_agent_targets(
+            "auto", home_resolved, allow_auto=True, rsi_home=rsi_resolved
+        )
+        res = run_sync(
+            eng_resolved, home_resolved, sync_agents, dry_run=False, rsi_home=rsi_resolved
+        )
+        if (rsi_resolved / "config.json").exists():
+            if _merge_config_agents(rsi_resolved, resolved_agents):
+                res["actions"].append(f"update config agents: {rsi_resolved / 'config.json'}")
+            cat_path = refresh_personal_catalog(eng_resolved, home_resolved, rsi_resolved)
+            res["actions"].append(f"refresh personal catalog: {cat_path}")
+        ctx["cached_selftest"] = run_selftest(eng_resolved, home_resolved, rsi_resolved)
+        return res
+
+    def _fresh_payload_locked() -> dict[str, Any]:
+        if ctx["cached_selftest"] is None:
+            ctx["cached_selftest"] = run_selftest(
+                eng_resolved, home_resolved, rsi_resolved
+            )
+        return build_console_payload(
+            eng_resolved,
+            home_resolved,
+            rsi_resolved,
+            project_dir=proj_resolved,
+            mode="live",
+            api_token=session_token,
+            orca_mode=False,
+            selftest_report=ctx["cached_selftest"],
+        )
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _send_raw(
+            self, status_code: int, content_type: str, body_bytes: bytes
+        ) -> None:
+            self.send_response(status_code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.end_headers()
+            self.wfile.write(body_bytes)
+
+        def _send_json(self, status_code: int, data: dict[str, Any]) -> None:
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self._send_raw(status_code, "application/json; charset=utf-8", raw)
+
+        def _check_host(self) -> bool:
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            actual_port = ctx["port"]
+            allowed = {f"127.0.0.1:{actual_port}", f"localhost:{actual_port}"}
+            if actual_port == 80:
+                allowed.update({"127.0.0.1", "localhost"})
+            if host_hdr not in allowed:
+                self._send_json(403, {"ok": False, "error": "Forbidden Host header"})
+                return False
+            return True
+
+        def _check_header_token(self) -> bool:
+            provided = (self.headers.get("X-RSI-Token") or "").strip()
+            if not provided or not secrets.compare_digest(provided, session_token):
+                self._send_json(
+                    403, {"ok": False, "error": "Forbidden: invalid X-RSI-Token"}
+                )
+                return False
+            ctx["last_activity"] = time.monotonic()
+            return True
+
+        def _read_json_body(self) -> dict[str, Any] | None:
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._send_json(400, {"ok": False, "error": "Invalid Content-Length"})
+                return None
+            if length < 0 or length > 1024 * 1024:
+                self._send_json(413, {"ok": False, "error": "Payload too large"})
+                return None
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+                return None
+            if not isinstance(parsed, dict):
+                self._send_json(400, {"ok": False, "error": "JSON object required"})
+                return None
+            return parsed
+
+        def do_GET(self) -> None:  # noqa: N802
+            if not self._check_host():
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            route = parsed.path
+            query = urllib.parse.parse_qs(parsed.query)
+
+            if route == "/api/health":
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "pid": os.getpid(),
+                        "port": ctx["port"],
+                        "version": VERSION,
+                    },
+                )
+                return
+
+            if route in ("/favicon.ico", "/favicon.svg"):
+                fav = eng_resolved / "site" / "favicon.svg"
+                if fav.is_file():
+                    self._send_raw(200, "image/svg+xml", fav.read_bytes())
+                else:
+                    self._send_raw(204, "text/plain", b"")
+                return
+
+            if route in ("/", "/index.html"):
+                q_tok = (query.get("token") or [""])[0]
+                if not q_tok or not secrets.compare_digest(q_tok, session_token):
+                    self._send_raw(
+                        403,
+                        "text/plain; charset=utf-8",
+                        b"Forbidden: missing or invalid session token",
+                    )
+                    return
+                ctx["last_activity"] = time.monotonic()
+                with ctx["lock"]:
+                    payload = _fresh_payload_locked()
+                    html_doc = assemble_console_html(
+                        eng_resolved, payload, orca_mode=False
+                    )
+                self._send_raw(
+                    200, "text/html; charset=utf-8", html_doc.encode("utf-8")
+                )
+                return
+
+            if route.startswith("/sandbox/"):
+                q_tok = (query.get("token") or [""])[0]
+                if not q_tok or not secrets.compare_digest(q_tok, session_token):
+                    self._send_raw(
+                        403, "text/plain; charset=utf-8", b"Forbidden: invalid token"
+                    )
+                    return
+                name = urllib.parse.unquote(route[len("/sandbox/") :])
+                if not re.fullmatch(r"[A-Za-z0-9._-]+\.html", name) or name.startswith("."):
+                    self._send_raw(
+                        400, "text/plain; charset=utf-8", b"Invalid sandbox filename"
+                    )
+                    return
+                sb_root = (rsi_resolved / "sandboxes").resolve()
+                target = (sb_root / name).resolve()
+                if not is_same_or_subpath(target, sb_root) or target == sb_root:
+                    self._send_raw(403, "text/plain; charset=utf-8", b"Forbidden")
+                    return
+                if not target.is_file():
+                    self._send_raw(404, "text/plain; charset=utf-8", b"Not found")
+                    return
+                ctx["last_activity"] = time.monotonic()
+                self._send_raw(200, "text/html; charset=utf-8", target.read_bytes())
+                return
+
+            if route == "/api/state":
+                if not self._check_header_token():
+                    return
+                with ctx["lock"]:
+                    payload = _fresh_payload_locked()
+                self._send_json(200, payload)
+                return
+
+            if route == "/api/file":
+                if not self._check_header_token():
+                    return
+                scope = (query.get("scope") or [""])[0].strip()
+                rel_arg = (query.get("path") or [""])[0]
+                with ctx["lock"]:
+                    fpath, norm_rel, code, msg = _resolve_safe_console_file(
+                        scope, rel_arg, eng_resolved, rsi_resolved
+                    )
+                    if fpath is None or norm_rel is None:
+                        self._send_json(code, {"ok": False, "error": msg})
+                        return
+                    max_read = 256 * 1024
+                    raw_bytes = fpath.read_bytes()
+                    if b"\x00" in raw_bytes[:4096]:
+                        self._send_json(
+                            400, {"ok": False, "error": "Binary file unsupported"}
+                        )
+                        return
+                    total_sz = len(raw_bytes)
+                    truncated = total_sz > max_read
+                    content_str = raw_bytes[:max_read].decode("utf-8", errors="replace")
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "scope": scope,
+                        "path": norm_rel,
+                        "content": content_str,
+                        "truncated": truncated,
+                        "sizeBytes": total_sz,
+                    },
+                )
+                return
+
+            self._send_json(404, {"ok": False, "error": "Not found"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not self._check_host() or not self._check_header_token():
+                return
+            route = urllib.parse.urlparse(self.path).path
+
+            if route == "/api/heartbeat":
+                self._send_json(200, {"ok": True})
+                return
+
+            if route == "/api/shutdown":
+                ctx["shutdown_event"].set()
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                self._send_json(200, {"ok": True})
+                return
+
+            body = self._read_json_body()
+            if body is None:
+                return
+
+            if route == "/api/promote":
+                obs_id = str(body.get("obsId") or "").strip()
+                status_val = body.get("status")
+                promoted_to = body.get("promotedTo")
+                if not obs_id:
+                    self._send_json(400, {"ok": False, "error": "obsId is required"})
+                    return
+                if status_val is not None and status_val not in (
+                    "confirmed",
+                    "promoted",
+                    "local_only",
+                    "archived",
+                ):
+                    self._send_json(400, {"ok": False, "error": "Invalid status"})
+                    return
+                with ctx["lock"]:
+                    out_buf, err_buf = io.StringIO(), io.StringIO()
+                    with (
+                        contextlib.redirect_stdout(out_buf),
+                        contextlib.redirect_stderr(err_buf),
+                    ):
+                        rc = cmd_promote(
+                            argparse.Namespace(
+                                obs_id=obs_id,
+                                status=status_val,
+                                promoted_to=str(promoted_to).strip()
+                                if promoted_to
+                                else None,
+                            ),
+                            eng_resolved,
+                            rsi_resolved,
+                        )
+                    fresh = _fresh_payload_locked()
+                if rc != 0:
+                    err_text = (err_buf.getvalue() or out_buf.getvalue()).strip()
+                    self._send_json(
+                        400, {"ok": False, "error": err_text, "state": fresh}
+                    )
+                    return
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "message": out_buf.getvalue().strip(),
+                        "state": fresh,
+                    },
+                )
+                return
+
+            if route == "/api/personal-rules":
+                content = body.get("content")
+                auto_sync = bool(body.get("autoSync", True))
+                if not isinstance(content, str):
+                    self._send_json(
+                        400, {"ok": False, "error": "content must be a string"}
+                    )
+                    return
+                byte_len = len(content.encode("utf-8"))
+                if byte_len > RULE_BYTE_LIMIT:
+                    self._send_json(
+                        400,
+                        {
+                            "ok": False,
+                            "error": f"个人规则超出 {RULE_BYTE_LIMIT} 字节上限（当前 {byte_len} 字节）",
+                        },
+                    )
+                    return
+                with ctx["lock"]:
+                    write_text(rsi_resolved / "rules" / "personal.md", content)
+                    sync_actions: list[str] = []
+                    if auto_sync:
+                        sync_res = _sync_auto_locked()
+                        sync_actions = sync_res["actions"]
+                    fresh = _fresh_payload_locked()
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "bytes": byte_len,
+                        "syncActions": sync_actions,
+                        "state": fresh,
+                    },
+                )
+                return
+
+            if route == "/api/sync":
+                with ctx["lock"]:
+                    sync_res = _sync_auto_locked()
+                    fresh = _fresh_payload_locked()
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "actions": sync_res["actions"],
+                        "warnings": sync_res["warnings"],
+                        "state": fresh,
+                    },
+                )
+                return
+
+            if route == "/api/selftest":
+                with ctx["lock"]:
+                    report = run_selftest(eng_resolved, home_resolved, rsi_resolved)
+                    ctx["cached_selftest"] = report
+                    fresh = _fresh_payload_locked()
+                self._send_json(
+                    200,
+                    {"ok": report["ok"], "selftest": report, "state": fresh},
+                )
+                return
+
+            self._send_json(404, {"ok": False, "error": "Not found"})
+
+    httpd = _ConsoleHTTPServer(("127.0.0.1", int(port)), _Handler)
+    ctx["port"] = int(httpd.server_address[1])
+    ctx["url"] = f"http://127.0.0.1:{ctx['port']}/?token={session_token}"
+    return httpd, ctx
+
+
+def _local_http_json(
+    url: str,
+    method: str = "GET",
+    token: str | None = None,
+    timeout: float = 1.5,
+) -> tuple[int, dict[str, Any]]:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    headers: dict[str, str] = {}
+    data: bytes | None = None
+    if method.upper() == "POST":
+        data = b"{}"
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["X-RSI-Token"] = token
+    req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return int(resp.status), json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as exc:
+        with exc:
+            raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            parsed = {"error": raw}
+        return int(exc.code), parsed
+    except (OSError, ValueError):
+        return 0, {}
+
+
+def _write_console_state_file(state_file: Path, info: dict[str, Any]) -> None:
+    write_text(state_file, json.dumps(info, ensure_ascii=False, indent=2) + "\n")
+    if os.name != "nt":
+        try:
+            os.chmod(state_file, 0o600)
+        except OSError:
+            pass
+
+
+def _stop_existing_console_server(state_file: Path) -> bool:
+    if not state_file.is_file():
+        return False
+    try:
+        recorded = json.loads(read_text(state_file))
+    except (OSError, ValueError):
+        try:
+            state_file.unlink()
+        except OSError:
+            pass
+        return False
+    port = int(recorded.get("port") or 0)
+    tok = str(recorded.get("token") or "")
+    stopped = False
+    if port > 0 and tok:
+        code, _ = _local_http_json(
+            f"http://127.0.0.1:{port}/api/shutdown",
+            method="POST",
+            token=tok,
+            timeout=1.5,
+        )
+        if code == 200:
+            stopped = True
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                hc, _ = _local_http_json(
+                    f"http://127.0.0.1:{port}/api/health", timeout=0.4
+                )
+                if hc == 0:
+                    break
+                time.sleep(0.05)
+    try:
+        state_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return stopped
+
+
+def _spawn_detached_console_process(child_cmd: list[str]) -> subprocess.Popen[Any]:
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        base_flags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        breakaway_flag = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+        try:
+            return subprocess.Popen(
+                child_cmd, **popen_kwargs, creationflags=base_flags | breakaway_flag
+            )
+        except OSError:
+            return subprocess.Popen(
+                child_cmd, **popen_kwargs, creationflags=base_flags
+            )
+    popen_kwargs["start_new_session"] = True
+    return subprocess.Popen(child_cmd, **popen_kwargs)
+
+
+def cmd_console(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    err_msg = validate_rsi_home(engine_root, rsi_home)
+    if err_msg:
+        print(f"Error: {err_msg}", file=sys.stderr)
+        return 2
+
+    home_dir = resolve_home_dir(args)
+    project_dir = (
+        Path(args.project).expanduser().resolve()
+        if getattr(args, "project", None)
+        else None
+    )
+    state_file = (
+        Path(args.server_state_file).expanduser().resolve()
+        if getattr(args, "server_state_file", None)
+        else (rsi_home / ".console-server.json")
+    )
+
+    if args.stop:
+        was_running = _stop_existing_console_server(state_file)
+        if args.json:
+            print(
+                json.dumps(
+                    {"ok": True, "stopped": was_running, "stateFile": str(state_file)},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            msg = "stopped running console server" if was_running else "no active console server found"
+            print(f"[console] {msg}")
+        return 0
+
+    is_orca = bool(args.orca)
+    is_snapshot = bool(args.snapshot or is_orca)
+    if is_snapshot:
+        payload = build_console_payload(
+            engine_root,
+            home_dir,
+            rsi_home,
+            project_dir=project_dir,
+            mode="snapshot",
+            api_token=None,
+            orca_mode=is_orca,
+        )
+        title = "AgentRSI 可视化控制台"
+        html_text = assemble_console_html(
+            engine_root, payload, title=title, orca_mode=is_orca
+        )
+        if args.out:
+            out_path = Path(args.out).expanduser()
+            if not out_path.is_absolute():
+                out_path = (Path.cwd() / out_path).resolve()
+            else:
+                out_path = out_path.resolve()
+        elif is_orca:
+            scratch = os.environ.get("ORCA_CHAT_SCRATCH_DIR", "").strip()
+            if scratch:
+                scratch_dir = Path(scratch)
+                digest = hashlib.sha256(html_text.encode("utf-8")).hexdigest()[:6]
+                candidate = scratch_dir / f"rsi-console-{digest}.html"
+                nonce = 0
+                while candidate.exists():
+                    nonce += 1
+                    digest = hashlib.sha256(
+                        f"{len(html_text)}\0{time.time_ns()}\0{nonce}".encode("utf-8")
+                    ).hexdigest()[:6]
+                    candidate = scratch_dir / f"rsi-console-{digest}.html"
+                out_path = candidate
+            else:
+                out_path = rsi_home / "learning" / "console.html"
+        else:
+            out_path = rsi_home / "learning" / "console.html"
+
+        write_text(out_path, html_text)
+        size_bytes = len(html_text.encode("utf-8"))
+        orca_tag = (
+            f'::orca-visual{{file="{out_path.name}" title="{title}"}}'
+            if is_orca
+            else None
+        )
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "mode": "orca" if is_orca else "snapshot",
+                        "out": str(out_path),
+                        "sizeBytes": size_bytes,
+                        "orcaVisualTag": orca_tag,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(f"[console] generated snapshot {out_path} ({size_bytes / 1024:.1f} KB)")
+            if orca_tag:
+                print(orca_tag)
+        return 0
+
+    if args.detach:
+        _stop_existing_console_server(state_file)
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        child_cmd = [
+            sys.executable,
+            str(Path(__file__).resolve()),
+            "--root",
+            str(engine_root.resolve()),
+            "--rsi-home",
+            str(rsi_home.resolve()),
+            "console",
+            "--port",
+            str(args.port),
+            "--idle-timeout",
+            str(args.idle_timeout),
+            "--no-open",
+            "--server-state-file",
+            str(state_file),
+        ]
+        if args.home:
+            child_cmd.extend(["--home", str(home_dir)])
+        if project_dir is not None:
+            child_cmd.extend(["--project", str(project_dir)])
+
+        proc = _spawn_detached_console_process(child_cmd)
+        ready_info: dict[str, Any] | None = None
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            if state_file.is_file():
+                try:
+                    loaded = json.loads(read_text(state_file))
+                except (OSError, ValueError):
+                    loaded = {}
+                p_num = int(loaded.get("port") or 0)
+                if p_num > 0:
+                    hc, hdata = _local_http_json(
+                        f"http://127.0.0.1:{p_num}/api/health", timeout=0.6
+                    )
+                    if hc == 200 and hdata.get("ok"):
+                        ready_info = loaded
+                        break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.06)
+
+        if ready_info is None:
+            print("Error: detached console server failed to become ready.", file=sys.stderr)
+            return 1
+
+        url = str(ready_info["url"])
+        if not args.no_open:
+            try:
+                webbrowser.open(url)
+            except Exception:  # noqa: BLE001
+                pass
+
+        receipt = {
+            "ok": True,
+            "mode": "live",
+            "detached": True,
+            "pid": int(ready_info.get("pid") or proc.pid),
+            "port": int(ready_info["port"]),
+            "url": url,
+            "rsiHome": str(rsi_home.resolve()),
+            "engineRoot": str(engine_root.resolve()),
+            "idleTimeoutSeconds": int(args.idle_timeout),
+        }
+        if args.json:
+            print(json.dumps(receipt, ensure_ascii=False, indent=2))
+        else:
+            print(f"[console] started detached server (pid={receipt['pid']}): {url}")
+        return 0
+
+    # Foreground server (or detached background child)
+    if not getattr(args, "server_state_file", None):
+        _stop_existing_console_server(state_file)
+    httpd, ctx = create_console_http_server(
+        engine_root,
+        home_dir,
+        rsi_home,
+        project_dir=project_dir,
+        port=args.port,
+        idle_timeout=args.idle_timeout,
+    )
+    server_record = {
+        "pid": os.getpid(),
+        "port": ctx["port"],
+        "token": ctx["token"],
+        "url": ctx["url"],
+        "engineRoot": str(engine_root.resolve()),
+        "rsiHome": str(rsi_home.resolve()),
+        "startedAt": dt.datetime.now().replace(microsecond=0).isoformat(),
+    }
+    _write_console_state_file(state_file, server_record)
+
+    def _watchdog() -> None:
+        while not ctx["shutdown_event"].is_set():
+            if time.monotonic() - ctx["last_activity"] > ctx["idle_timeout"]:
+                ctx["shutdown_event"].set()
+                httpd.shutdown()
+                return
+            time.sleep(0.5)
+
+    threading.Thread(target=_watchdog, daemon=True).start()
+
+    if not args.no_open:
+        try:
+            webbrowser.open(ctx["url"])
+        except Exception:  # noqa: BLE001
+            pass
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "mode": "live",
+                    "detached": False,
+                    "pid": os.getpid(),
+                    "port": ctx["port"],
+                    "url": ctx["url"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            flush=True,
+        )
+    else:
+        print(
+            f"[console] listening on {ctx['url']} (idle-timeout={ctx['idle_timeout']}s)",
+            flush=True,
+        )
+
+    try:
+        httpd.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        ctx["shutdown_event"].set()
+        httpd.server_close()
+        if state_file.is_file():
+            try:
+                cur = json.loads(read_text(state_file))
+                if int(cur.get("pid") or -1) == os.getpid():
+                    state_file.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
     return 0
 
 
@@ -5354,6 +6548,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_dash.add_argument("--out", default=None, help="Output HTML path.")
     p_dash.add_argument("--home", default=None, help="Override user home directory.")
 
+    p_con = sub.add_parser(
+        "console",
+        help="Launch dual-mode local 127.0.0.1 visual control center or generate offline/Orca snapshot.",
+    )
+    p_con.add_argument("--project", default=None, help="Target business project directory for 3-tier skill inspection.")
+    p_con.add_argument("--home", default=None, help="Override user home directory.")
+    p_con.add_argument("--port", type=int, default=0, help="Loopback TCP port on 127.0.0.1 (0 assigns a free port).")
+    p_con.add_argument("--no-open", action="store_true", help="Do not launch system default browser automatically.")
+    p_con.add_argument("--detach", action="store_true", help="Run background self-terminating server and exit 0 with URL.")
+    p_con.add_argument("--stop", action="store_true", help="Stop any running detached console server.")
+    p_con.add_argument("--idle-timeout", type=int, default=1800, help="Auto-shutdown after N seconds of inactivity.")
+    p_con.add_argument("--snapshot", action="store_true", help="Write standalone static HTML snapshot instead of starting server.")
+    p_con.add_argument("--out", default=None, help="Output HTML path for --snapshot (default: ~/.agent-rsi/learning/console.html).")
+    p_con.add_argument("--orca", action="store_true", help="Write snapshot to $ORCA_CHAT_SCRATCH_DIR and print ::orca-visual tag.")
+    p_con.add_argument("--json", action="store_true", help="Emit structured JSON receipt.")
+    p_con.add_argument("--server-state-file", default=None, help=argparse.SUPPRESS)
+
     p_pub = sub.add_parser(
         "publish",
         help="Maintainer mode: upstream a confirmed desensitized OBS-ID or personal skill into engine repo.",
@@ -5446,6 +6657,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_render_ui(args, engine_root, rsi_home)
     if args.command == "dashboard":
         return cmd_dashboard(args, engine_root, rsi_home)
+    if args.command == "console":
+        return cmd_console(args, engine_root, rsi_home)
     if args.command == "publish":
         return cmd_publish(args, engine_root, rsi_home)
     if args.command == "doctor":

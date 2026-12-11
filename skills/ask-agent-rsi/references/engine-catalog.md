@@ -7,7 +7,8 @@
 
 | Skill ID | 入口文件 | 行数 | 参考文档 | 血缘条数 | 触发与能力说明 |
 | --- | --- | --- | --- | --- | --- |
-| `ask-agent-rsi` | `skills/ask-agent-rsi/SKILL.md` | 60 | `skills/ask-agent-rsi/references/engine-catalog.md` | 0 | AgentRSI 全景总管家与多技能协同导航：解答 AgentRSI 使用方法、命令与口令、目录隔离与升级问题，盘点并协调当前业务项目技能、个人进化空间技能与官方内置技能的组合调用。在用户询问如何使用 AgentRSI、盘点可用技能、不确定该加载哪个技能、请求协调多技能工作流或调用 ask-agent-rsi 时触发。 |
+| `ask-agent-rsi` | `skills/ask-agent-rsi/SKILL.md` | 62 | `skills/ask-agent-rsi/references/engine-catalog.md` | 0 | AgentRSI 全景总管家与多技能协同导航：解答 AgentRSI 使用方法、命令与口令、目录隔离与升级问题，盘点并协调当前业务项目技能、个人进化空间技能与官方内置技能的组合调用。在用户询问如何使用 AgentRSI、盘点可用技能、不确定该加载哪个技能、请求协调多技能工作流或调用 ask-agent-rsi 时触发。 |
+| `rsi-console` | `skills/rsi-console/SKILL.md` | 70 | — | 0 | 启动 AgentRSI 本地可视化控制台或生成聊天内联快照：可视化查看只读引擎状态、本机多客户端挂载拓扑、~/.agent-rsi 个人文件与历史沙盘资产、经验采集漏斗、进化血缘图谱及规则与技能预算水位，并支持在网页上直接批阅沉淀经验、编辑个人偏好与一键全端同步自检。在用户要求打开 RSI 看板或控制台、可视化查看引擎运行状态、浏览个人空间积累的文件与经验时触发。 |
 | `rsi-steward` | `skills/rsi-steward/SKILL.md` | 69 | `skills/rsi-steward/references/ledger-schema.md` | 0 | 负责 AgentRSI 双层经验账本的采样暂存、L1/L2/L3 分级确认复盘、脱敏晋升、四向分流、血缘记录与技能防腐化巡检。在用户调用 /learn、要求复盘经验、沉淀纠偏与盲区，或执行 doctor/status 健康体检时触发。 |
 | `openui-workbench` | `skills/openui-workbench/SKILL.md` | 62 | `skills/openui-workbench/references/openui-sandbox-guide.md` | 0 | 执行 AgentRSI 的 90/10 受控生成式 UI 门禁，针对高复杂度架构权衡、多页签 UI 重构对齐与 L2/L3 经验复盘，生成零后端 OpenUI Lang 交互拍板沙盘；遇到生产级全栈生成式 UI 开发时路由至全局 openui 技能。 |
 | `jira-issue-delivery` | `skills/jira-issue-delivery/SKILL.md` | 51 | `skills/jira-issue-delivery/references/multi-issue-orchestration.md`, `skills/jira-issue-delivery/references/project-profile.example.md` | 7 | 从 Jira 链接、问题单号或待办截图核对单据与关联前置单，在隔离工作区完成四要素研判、封闭式确认、多单冲突拓扑编排、无损数据实现、独立代码审查与验证，并按授权交付发版信息与回写 Jira。 |
@@ -16,7 +17,7 @@
 
 | 规则文件 | 行数 | 体积 / 上限 | 血缘条数 | 说明 |
 | --- | --- | --- | --- | --- |
-| `rules/AGENTS.md` | 66 | 4907 / 24000 B | 4 | AgentRSI 跨 Agent 协作总规矩：澄清门禁、最小无损改动、Git 安全边界、低打扰 RSI 经验闭环与 90/10 受控 OpenUI 门禁。 |
+| `rules/AGENTS.md` | 67 | 5195 / 24000 B | 4 | AgentRSI 跨 Agent 协作总规矩：澄清门禁、最小无损改动、Git 安全边界、低打扰 RSI 经验闭环与 90/10 受控 OpenUI 门禁。 |
 
 ## 3. 内置交互拍板沙盘模板（`templates/openui/`）
 
@@ -39,6 +40,7 @@
 | `render` | `rsi.py render [--engine]` | Render personal ~/.agent-rsi/learning/inbox.md (or engine repo artifacts with --engine). |
 | `render-ui` | `rsi.py render-ui <oui_path> [--out <out>] [--title <title>] [--orca]` | Compile a .oui OpenUI Lang file into a standalone interactive HTML sandbox. |
 | `dashboard` | `rsi.py dashboard [--out <out>] [--home <home>]` | Generate personal triage dashboard HTML (default: ~/.agent-rsi/learning/dashboard.html). |
+| `console` | `rsi.py console [--project <project>] [--home <home>] [--port <port>] [--no-open] [--detach] [--stop] [--idle-timeout <idle_timeout>] [--snapshot] [--out <out>] [--orca] [--json]` | Launch dual-mode local 127.0.0.1 visual control center or generate offline/Orca snapshot. |
 | `publish` | `rsi.py publish <target> [--yes]` | Maintainer mode: upstream a confirmed desensitized OBS-ID or personal skill into engine repo. |
 | `doctor` | `rsi.py doctor [--json]` | Audit engine workspace for leaks, tracked local files, budgets & render drift. |
 | `sync` | `rsi.py sync [--agents <agents>] [--home <home>] [--dry-run]` | Live-link engine + personal skills and fenced rules across coding agents. |

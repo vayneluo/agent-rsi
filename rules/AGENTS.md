@@ -28,6 +28,7 @@ description: AgentRSI 跨 Agent 协作总规矩：澄清门禁、最小无损改
 ## 二、RSI 经验捕获与三级低打扰确认协议
 
 - **全景总管家导航（`ask-agent-rsi`）**：当用户询问 AgentRSI 用法、盘点本机与当前项目可用能力，或需要协调项目技能、个人空间技能与官方底座协同工作时，优先加载 `ask-agent-rsi` 并先通过 `rsi.py catalog --project <项目根目录>` 盘点实况。
+- **本地可视化控制台（`rsi-console`）**：当用户要求打开 RSI 看板/控制台、可视化查看引擎连接状态或浏览个人空间文件与经验血缘时，调用 `rsi-console` 启动本地回环交互控制台（`rsi.py console --detach`）或导出静态快照。
 
 - **四类高信噪比采样信号**（仅出现以下信号时采样，避免流水账噪音）：
   1. `correction`：用户显式纠偏或立下的工作规矩；

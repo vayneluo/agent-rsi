@@ -59,6 +59,7 @@ python ~/.agent-rsi/engine/scripts/rsi.py update
 | --- | --- |
 | [`rules/AGENTS.md`](rules/AGENTS.md) | 跨 Agent 协作总规矩：先澄清再动手、无损数据演进、低打扰经验闭环与受控交互沙盘门禁。 |
 | [`skills/ask-agent-rsi/`](skills/ask-agent-rsi/SKILL.md) | 全景总管家与多技能协同导航：解答 AgentRSI 用法，盘点并协调当前项目技能、个人技能与官方底座能力（每次升级自动同步能力目录）。 |
+| [`skills/rsi-console/`](skills/rsi-console/SKILL.md) | 本地可视化控制台与聊天内联快照：可视化查看引擎运行态势、多客户端挂载拓扑、`~/.agent-rsi` 个人文件与历史沙盘、经验血缘图谱及预算水位，支持网页批阅与在线编辑个人偏好。 |
 | [`skills/rsi-steward/`](skills/rsi-steward/SKILL.md) | 日常经验采样暂存、定期批量复盘、自动防泄密校验、归档与跨端同源巡检。 |
 | [`skills/openui-workbench/`](skills/openui-workbench/SKILL.md) | 零后端 OpenUI 交互拍板沙盘编译器，将复杂方案对比或页面改版编译为带回执栏的单文件 HTML。 |
 | [`skills/jira-issue-delivery/`](skills/jira-issue-delivery/SKILL.md) | 工单多模态核对、关联前置单排查、隔离工作树实现、独立代码审查与发布核对协同。 |
@@ -82,6 +83,10 @@ python ~/.agent-rsi/engine/scripts/rsi.py add --bump OBS-20261211-04
 
 # 经确认并脱敏后沉淀到 ~/.agent-rsi/learning/observations.jsonl（自动更新个人 inbox.md）
 python ~/.agent-rsi/engine/scripts/rsi.py promote OBS-20261211-04 --status confirmed
+
+# 启动本地可视化控制台（后台自托管监听 127.0.0.1 并打开浏览器，或用 --snapshot / --orca 导出静态快照）
+python ~/.agent-rsi/engine/scripts/rsi.py console --project . --detach
+python ~/.agent-rsi/engine/scripts/rsi.py console --snapshot --project .
 
 # 生成个人交互复盘看板（~/.agent-rsi/learning/dashboard.html）
 python ~/.agent-rsi/engine/scripts/rsi.py dashboard

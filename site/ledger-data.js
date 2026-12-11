@@ -29,16 +29,16 @@ window.AGENT_RSI_DATA = {
     },
     "promotedWithLineage": 12,
     "lineageRatio": 0.444,
-    "skillCount": 4,
-    "ruleBytes": 4907,
+    "skillCount": 5,
+    "ruleBytes": 5195,
     "ruleByteLimit": 24000
   },
   "rules": [
     {
       "path": "rules/AGENTS.md",
       "description": "AgentRSI 跨 Agent 协作总规矩：澄清门禁、最小无损改动、Git 安全边界、低打扰 RSI 经验闭环与 90/10 受控 OpenUI 门禁。",
-      "lines": 66,
-      "bytes": 4907,
+      "lines": 67,
+      "bytes": 5195,
       "byteLimit": 24000,
       "status": "ok",
       "promotedIds": [
@@ -56,14 +56,29 @@ window.AGENT_RSI_DATA = {
       "name": "ask-agent-rsi",
       "path": "skills/ask-agent-rsi/SKILL.md",
       "description": "AgentRSI 全景总管家与多技能协同导航：解答 AgentRSI 使用方法、命令与口令、目录隔离与升级问题，盘点并协调当前业务项目技能、个人进化空间技能与官方内置技能的组合调用。在用户询问如何使用 AgentRSI、盘点可用技能、不确定该加载哪个技能、请求协调多技能工作流或调用 ask-agent-rsi 时触发。",
-      "lines": 60,
-      "bytes": 5654,
+      "lines": 62,
+      "bytes": 6184,
       "softLimit": 120,
       "hardLimit": 150,
       "status": "ok",
       "references": [
         "skills/ask-agent-rsi/references/engine-catalog.md"
       ],
+      "promotedIds": [],
+      "promotedCount": 0,
+      "frontmatterOk": true
+    },
+    {
+      "id": "rsi-console",
+      "name": "rsi-console",
+      "path": "skills/rsi-console/SKILL.md",
+      "description": "启动 AgentRSI 本地可视化控制台或生成聊天内联快照：可视化查看只读引擎状态、本机多客户端挂载拓扑、~/.agent-rsi 个人文件与历史沙盘资产、经验采集漏斗、进化血缘图谱及规则与技能预算水位，并支持在网页上直接批阅沉淀经验、编辑个人偏好与一键全端同步自检。在用户要求打开 RSI 看板或控制台、可视化查看引擎运行状态、浏览个人空间积累的文件与经验时触发。",
+      "lines": 70,
+      "bytes": 5156,
+      "softLimit": 120,
+      "hardLimit": 150,
+      "status": "ok",
+      "references": [],
       "promotedIds": [],
       "promotedCount": 0,
       "frontmatterOk": true

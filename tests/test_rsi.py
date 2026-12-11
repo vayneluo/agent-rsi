@@ -14,6 +14,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -573,12 +576,22 @@ class TestAgentRSI(unittest.TestCase):
         self.assertIn("'auto,' + client.targetArg", app_js)
         self.assertIn("scripts/rsi.py update", app_js)
 
-        # OCR JS standard: no `var` declarations across site scripts
-        for js_name in ("theme.js", "field.js", "app.js"):
-            js_text = (site_dir / js_name).read_text(encoding="utf-8")
+        # OCR JS standard: strict mode & no `var` declarations across site & console scripts
+        for js_rel in (
+            "site/theme.js",
+            "site/field.js",
+            "site/app.js",
+            "templates/console/console.js",
+        ):
+            js_text = (REPO_ROOT / js_rel).read_text(encoding="utf-8")
+            self.assertIn(
+                "'use strict';",
+                js_text,
+                msg=f"{js_rel} must enable 'use strict';",
+            )
             self.assertIsNone(
                 re.search(r"\bvar\s+", js_text),
-                msg=f"Disallowed `var` declaration found in site/{js_name}",
+                msg=f"Disallowed `var` declaration found in {js_rel}",
             )
 
         # All 5 plugin manifests must carry unified AgentRSI brand & version 2.1.0
@@ -642,7 +655,7 @@ class TestAgentRSI(unittest.TestCase):
             payload = json.loads(payload_str)
             self.assertEqual(payload["stats"]["total"], 27)
             self.assertEqual(len(payload["observations"]), 27)
-            self.assertEqual(len(payload["skills"]), 4)
+            self.assertEqual(len(payload["skills"]), 5)
             self.assertEqual(payload["skills"][0]["id"], "ask-agent-rsi")
 
             cat_1 = (repo / "skills" / "ask-agent-rsi" / "references" / "engine-catalog.md").read_text(
@@ -1299,7 +1312,7 @@ class TestAgentRSI(unittest.TestCase):
         )
         default_prompt = codex_plugin["interface"]["defaultPrompt"]
         self.assertIsInstance(default_prompt, list)
-        self.assertEqual(len(default_prompt), 4)
+        self.assertEqual(len(default_prompt), 5)
         self.assertEqual(default_prompt, root_plugin["suggestedPrompts"])
         self.assertEqual(default_prompt, agy_plugin["suggestedPrompts"])
 
@@ -1906,12 +1919,13 @@ class TestAgentRSI(unittest.TestCase):
             js_1 = site_js_path.read_text(encoding="utf-8")
             for expected_skill in (
                 "ask-agent-rsi",
+                "rsi-console",
                 "rsi-steward",
                 "openui-workbench",
                 "jira-issue-delivery",
             ):
                 self.assertIn(f"`{expected_skill}`", cat_1)
-            for expected_cmd in ("`update`", "`catalog`"):
+            for expected_cmd in ("`update`", "`catalog`", "`console`"):
                 self.assertIn(expected_cmd, cat_1)
 
             payload_str = js_1.split("window.AGENT_RSI_DATA = ", 1)[1].rstrip().rstrip(";")
@@ -2107,6 +2121,607 @@ class TestAgentRSI(unittest.TestCase):
             self.assertEqual(eng_eff_map["jira-issue-delivery"]["scope"], "engine")
             self.assertEqual(eng_eff_map["ask-agent-rsi"]["scope"], "engine")
             self.assertEqual(eng_eff_map["openui-workbench"]["scope"], "personal")
+
+    def test_console_snapshot_and_orca_modes_escape_xss_and_stay_isolated(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+            scratch_dir = base / "orca-scratch"
+            scratch_dir.mkdir()
+            before = snapshot_tree(engine)
+
+            # Snapshot works cleanly even before bootstrap initializes rsi_home
+            pre_snap = base / "pre-boot.local.html"
+            code_pre, _, err_pre = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "console",
+                    "--snapshot",
+                    "--home",
+                    str(fake_home),
+                    "--no-open",
+                    "--out",
+                    str(pre_snap),
+                ]
+            )
+            self.assertEqual(code_pre, 0, msg=err_pre)
+            self.assertTrue(pre_snap.exists())
+            self.assertFalse((rsi_home / "config.json").exists())
+
+            # Bootstrap + inject XSS payloads into staged.jsonl and rules/personal.md
+            code_b, _, err_b = run_cli(
+                ["--root", str(engine), "bootstrap", "--home", str(fake_home)]
+            )
+            self.assertEqual(code_b, 0, msg=err_b)
+
+            xss_1 = '</script><script>alert(1)</script>'
+            xss_2 = '<img src=x onerror=alert(1)>'
+            (rsi_home / "rules" / "personal.md").write_text(
+                f"- 个人偏好测试：{xss_1} 与 {xss_2}\n", encoding="utf-8"
+            )
+            code_add, _, err_add = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "add",
+                    "--category",
+                    "编码与审查",
+                    "--signal",
+                    "blindspot",
+                    "--scenario",
+                    f"处理富文本时遇到 {xss_1}",
+                    "--action",
+                    f"统一转义 {xss_2} 防止脚本突破。",
+                ]
+            )
+            self.assertEqual(code_add, 0, msg=err_add)
+
+            biz_proj = base / "biz-project"
+            biz_proj.mkdir()
+            (biz_proj / "AGENTS.md").write_text("# Biz Rules\n", encoding="utf-8")
+
+            # Default --snapshot writes to rsi_home/learning/console.html
+            code_s, _, err_s = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "console",
+                    "--snapshot",
+                    "--project",
+                    str(biz_proj),
+                    "--home",
+                    str(fake_home),
+                    "--no-open",
+                ]
+            )
+            self.assertEqual(code_s, 0, msg=err_s)
+            snap_file = rsi_home / "learning" / "console.html"
+            self.assertTrue(snap_file.exists())
+            snap_html = snap_file.read_text(encoding="utf-8")
+            self.assertNotIn("<script>alert(1)</script>", snap_html)
+            self.assertNotIn("<img src=x onerror=alert(1)>", snap_html)
+            m_json = re.search(
+                r'<script id="console-data" type="application/json">(.*?)</script>',
+                snap_html,
+                re.DOTALL,
+            )
+            self.assertIsNotNone(m_json)
+            parsed = json.loads(m_json.group(1))
+            self.assertEqual(parsed["mode"], "snapshot")
+            self.assertIsNone(parsed["apiToken"])
+            self.assertIn(xss_1, parsed["ledgers"]["personalStaged"][0]["scenario"])
+            self.assertTrue(parsed["catalog"]["project"]["provided"])
+            self.assertTrue(parsed["catalog"]["project"]["exists"])
+            self.assertEqual(parsed["catalog"]["project"]["root"], str(biz_proj.resolve()))
+            self.assertIn(
+                json.dumps(str(biz_proj.resolve()), ensure_ascii=False), snap_html
+            )
+            self.assertIn("projInfo.root", snap_html)
+            console_js = (
+                engine / "templates" / "console" / "console.js"
+            ).read_text(encoding="utf-8")
+            self.assertIn("projInfo.root", console_js)
+            self.assertIn("info.pluginLinked && info.configEnabled", console_js)
+            self.assertIn("全局协作规则体积预算（上限 ${ruleLimit} Bytes）", console_js)
+
+            # --orca writes unique rsi-console-<6hex>.html under 512 KB with ::orca-visual tag
+            code_o1, out_o1, err_o1 = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "console",
+                    "--orca",
+                    "--home",
+                    str(fake_home),
+                    "--no-open",
+                ],
+                env_override={"ORCA_CHAT_SCRATCH_DIR": str(scratch_dir)},
+            )
+            self.assertEqual(code_o1, 0, msg=err_o1)
+            m_orca = re.search(
+                r'::orca-visual\{file="(rsi-console-[0-9a-f]{6}\.html)" title="AgentRSI 可视化控制台"\}',
+                out_o1,
+            )
+            self.assertIsNotNone(m_orca, msg=out_o1)
+            orca_path_1 = scratch_dir / m_orca.group(1)
+            self.assertTrue(orca_path_1.exists())
+            self.assertLess(len(orca_path_1.read_bytes()), 512 * 1024)
+            self.assertIn('class="is-orca"', orca_path_1.read_text(encoding="utf-8"))
+
+            code_o2, out_o2, err_o2 = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "console",
+                    "--orca",
+                    "--home",
+                    str(fake_home),
+                    "--no-open",
+                ],
+                env_override={"ORCA_CHAT_SCRATCH_DIR": str(scratch_dir)},
+            )
+            self.assertEqual(code_o2, 0, msg=err_o2)
+            m_orca2 = re.search(r'file="(rsi-console-[0-9a-f]{6}\.html)"', out_o2)
+            self.assertIsNotNone(m_orca2)
+            self.assertNotEqual(m_orca.group(1), m_orca2.group(1))
+            self.assertEqual(before, snapshot_tree(engine))
+
+    def test_console_live_http_server_auth_explorer_mutations_and_zero_engine_pollution(
+        self,
+    ) -> None:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def _req(
+            url: str,
+            method: str = "GET",
+            headers: dict[str, str] | None = None,
+            json_body: dict[str, object] | None = None,
+        ) -> tuple[int, str]:
+            hdrs = dict(headers or {})
+            body_bytes = None
+            if json_body is not None:
+                body_bytes = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
+                hdrs["Content-Type"] = "application/json"
+            request = urllib.request.Request(
+                url, data=body_bytes, headers=hdrs, method=method
+            )
+            try:
+                with opener.open(request, timeout=5.0) as resp:
+                    return int(resp.status), resp.read().decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    return int(exc.code), exc.read().decode("utf-8", errors="replace")
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            (fake_home / ".codex").mkdir()
+            (fake_home / ".claude").mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+            before = snapshot_tree(engine)
+
+            code_b, _, err_b = run_cli(
+                ["--root", str(engine), "bootstrap", "--home", str(fake_home)]
+            )
+            self.assertEqual(code_b, 0, msg=err_b)
+
+            # Seed one clean and one leaky staged candidate
+            code_c, _, _ = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "add",
+                    "--category",
+                    "协作与输出",
+                    "--signal",
+                    "decision",
+                    "--scenario",
+                    "本地可视化控制台在独立目录中完成在线批阅。",
+                    "--action",
+                    "所有网页写操作仅落入个人空间并保持只读引擎零改动。",
+                ]
+            )
+            self.assertEqual(code_c, 0)
+            synth_ticket = "ACME" + "-" + "404"
+            code_l, _, _ = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "add",
+                    "--category",
+                    "排障与验证",
+                    "--signal",
+                    "blindspot",
+                    "--scenario",
+                    f"排查工单 {synth_ticket} 时模拟敏感词拦截。",
+                    "--action",
+                    "确认控制台 API 拒绝包含工单号的沉淀请求。",
+                ]
+            )
+            self.assertEqual(code_l, 0)
+            staged = rsi.read_jsonl(rsi_home / "learning" / "staged.jsonl")
+            clean_id = staged[0]["id"]
+            leaky_id = staged[1]["id"]
+
+            state_file = rsi_home / ".console-server.json"
+            try:
+                code_d, out_d, err_d = run_cli(
+                    [
+                        "--root",
+                        str(engine),
+                        "--rsi-home",
+                        str(rsi_home),
+                        "console",
+                        "--home",
+                        str(fake_home),
+                        "--detach",
+                        "--no-open",
+                        "--port",
+                        "0",
+                        "--idle-timeout",
+                        "30",
+                        "--json",
+                    ]
+                )
+                self.assertEqual(code_d, 0, msg=f"stderr={err_d}\nstdout={out_d}")
+                receipt = json.loads(out_d)
+                port = receipt["port"]
+                url = receipt["url"]
+                parsed_u = urllib.parse.urlparse(url)
+                token = urllib.parse.parse_qs(parsed_u.query)["token"][0]
+                base_url = f"http://127.0.0.1:{port}"
+                self.assertTrue(state_file.exists())
+
+                # 1. Health & root auth
+                st_h, body_h = _req(f"{base_url}/api/health")
+                self.assertEqual(st_h, 200)
+                self.assertTrue(json.loads(body_h)["ok"])
+
+                st_no_tok, _ = _req(f"{base_url}/")
+                self.assertEqual(st_no_tok, 403)
+
+                st_root, body_root = _req(url)
+                self.assertEqual(st_root, 200)
+                self.assertIn("AgentRSI 可视化控制台", body_root)
+
+                # 2. Token & Host DNS-rebinding guards on /api/state
+                st_unauth, _ = _req(f"{base_url}/api/state")
+                self.assertEqual(st_unauth, 403)
+
+                st_bad_host, _ = _req(
+                    f"{base_url}/api/state",
+                    headers={"X-RSI-Token": token, "Host": "evil.example.com"},
+                )
+                self.assertEqual(st_bad_host, 403)
+
+                st_ok, body_state = _req(
+                    f"{base_url}/api/state", headers={"X-RSI-Token": token}
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertEqual(json.loads(body_state)["mode"], "live")
+
+                # 3. File explorer & path traversal protection
+                auth_hdr = {"X-RSI-Token": token}
+                st_f1, body_f1 = _req(
+                    f"{base_url}/api/file?scope=personal&path=rules/personal.md",
+                    headers=auth_hdr,
+                )
+                self.assertEqual(st_f1, 200)
+                self.assertTrue(json.loads(body_f1)["ok"])
+
+                st_f2, body_f2 = _req(
+                    f"{base_url}/api/file?scope=engine&path=rules/AGENTS.md",
+                    headers=auth_hdr,
+                )
+                self.assertEqual(st_f2, 200)
+                self.assertIn("AgentRSI", json.loads(body_f2)["content"])
+
+                for bad_q in (
+                    "scope=personal&path=../../etc/passwd",
+                    "scope=personal&path=..\\secret",
+                    "scope=personal&path=.console-server.json",
+                    "scope=engine&path=../outside.md",
+                ):
+                    st_bad, _ = _req(f"{base_url}/api/file?{bad_q}", headers=auth_hdr)
+                    self.assertIn(st_bad, (400, 403), msg=bad_q)
+
+                # 4. Live mutation: personal-rules + fenced sync
+                new_rule = "- 控制台在线写入规则：提交前先核对回滚开关。"
+                st_pr, body_pr = _req(
+                    f"{base_url}/api/personal-rules",
+                    method="POST",
+                    headers=auth_hdr,
+                    json_body={"content": f"{new_rule}\n", "autoSync": True},
+                )
+                self.assertEqual(st_pr, 200, msg=body_pr)
+                self.assertIn(
+                    new_rule,
+                    (rsi_home / "rules" / "personal.md").read_text(encoding="utf-8"),
+                )
+                self.assertIn(
+                    new_rule,
+                    (fake_home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"),
+                )
+
+                # 5. Live mutation: promote clean succeeds, leaky blocked with 400
+                st_p_ok, _ = _req(
+                    f"{base_url}/api/promote",
+                    method="POST",
+                    headers=auth_hdr,
+                    json_body={"obsId": clean_id, "status": "confirmed"},
+                )
+                self.assertEqual(st_p_ok, 200)
+                confirmed = rsi.read_jsonl(rsi_home / "learning" / "observations.jsonl")
+                self.assertTrue(any(r["id"] == clean_id for r in confirmed))
+
+                st_p_leak, body_leak = _req(
+                    f"{base_url}/api/promote",
+                    method="POST",
+                    headers=auth_hdr,
+                    json_body={"obsId": leaky_id, "status": "confirmed"},
+                )
+                self.assertEqual(st_p_leak, 400)
+                self.assertIn("ticket_key", json.loads(body_leak)["error"])
+
+                # 6. Sync & Selftest 6/6
+                st_sy, _ = _req(
+                    f"{base_url}/api/sync", method="POST", headers=auth_hdr, json_body={}
+                )
+                self.assertEqual(st_sy, 200)
+
+                st_sf, body_sf = _req(
+                    f"{base_url}/api/selftest",
+                    method="POST",
+                    headers=auth_hdr,
+                    json_body={},
+                )
+                self.assertEqual(st_sf, 200)
+                sf_json = json.loads(body_sf)
+                self.assertTrue(sf_json["ok"])
+                self.assertEqual(sf_json["selftest"]["passed"], 6)
+            finally:
+                code_stop, _, err_stop = run_cli(
+                    [
+                        "--root",
+                        str(engine),
+                        "--rsi-home",
+                        str(rsi_home),
+                        "console",
+                        "--stop",
+                    ]
+                )
+                self.assertEqual(code_stop, 0, msg=err_stop)
+
+            self.assertFalse(state_file.exists())
+            self.assertEqual(before, snapshot_tree(engine))
+
+    def test_console_detach_windows_breakaway_fallback_and_tilde_paths(self) -> None:
+        popen_calls: list[dict[str, object]] = []
+        sentinel_proc = mock.MagicMock()
+        sentinel_proc.pid = 42424
+        sentinel_proc.poll.return_value = None
+        breakaway_bit = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+        detached_bit = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+
+        def _fake_popen(cmd: list[str], **kwargs: object) -> object:
+            popen_calls.append({"cmd": list(cmd), **kwargs})
+            flags = int(kwargs.get("creationflags", 0))  # type: ignore[arg-type]
+            if flags & breakaway_bit:
+                raise PermissionError(5, "Access is denied")
+            return sentinel_proc
+
+        with (
+            mock.patch.object(rsi.os, "name", "nt"),
+            mock.patch.object(rsi.subprocess, "Popen", side_effect=_fake_popen),
+        ):
+            proc = rsi._spawn_detached_console_process(["python", "rsi.py"])
+        self.assertIs(proc, sentinel_proc)
+        self.assertEqual(len(popen_calls), 2)
+        first_flags = int(popen_calls[0]["creationflags"])  # type: ignore[arg-type]
+        second_flags = int(popen_calls[1]["creationflags"])  # type: ignore[arg-type]
+        self.assertTrue(first_flags & breakaway_bit)
+        self.assertTrue(first_flags & detached_bit)
+        self.assertFalse(second_flags & breakaway_bit)
+        self.assertTrue(second_flags & detached_bit)
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+            tilde_proj = fake_home / "demo-proj"
+            tilde_proj.mkdir()
+
+            detach_calls: list[int] = []
+
+            def _fake_detach_popen(cmd: list[str], **kwargs: object) -> object:
+                flags = int(kwargs.get("creationflags", 0))  # type: ignore[arg-type]
+                detach_calls.append(flags)
+                if flags & breakaway_bit:
+                    raise PermissionError(5, "Access is denied")
+                rsi._write_console_state_file(
+                    rsi_home / ".console-server.json",
+                    {
+                        "pid": 42424,
+                        "port": 51234,
+                        "token": "tok-test",
+                        "url": "http://127.0.0.1:51234/?token=tok-test",
+                    },
+                )
+                return sentinel_proc
+
+            with (
+                mock.patch.object(rsi.os, "name", "nt"),
+                mock.patch.object(
+                    rsi.subprocess, "Popen", side_effect=_fake_detach_popen
+                ),
+                mock.patch.object(
+                    rsi, "_local_http_json", return_value=(200, {"ok": True})
+                ),
+            ):
+                code_det, out_det, err_det = run_cli(
+                    [
+                        "--root",
+                        str(engine),
+                        "--rsi-home",
+                        str(rsi_home),
+                        "console",
+                        "--home",
+                        str(fake_home),
+                        "--detach",
+                        "--no-open",
+                        "--json",
+                    ],
+                    env_override={
+                        "HOME": str(fake_home),
+                        "USERPROFILE": str(fake_home),
+                    },
+                )
+            self.assertEqual(code_det, 0, msg=f"stderr={err_det}\nstdout={out_det}")
+            self.assertEqual(len(detach_calls), 2)
+            det_receipt = json.loads(out_det)
+            self.assertTrue(det_receipt["detached"])
+            self.assertEqual(det_receipt["port"], 51234)
+
+            code_tilde, out_tilde, err_tilde = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "console",
+                    "--snapshot",
+                    "--home",
+                    str(fake_home),
+                    "--project",
+                    "~/demo-proj",
+                    "--out",
+                    "~/snap-out.html",
+                    "--no-open",
+                    "--json",
+                ],
+                env_override={
+                    "HOME": str(fake_home),
+                    "USERPROFILE": str(fake_home),
+                },
+            )
+            self.assertEqual(
+                code_tilde, 0, msg=f"stderr={err_tilde}\nstdout={out_tilde}"
+            )
+            tilde_snap = fake_home / "snap-out.html"
+            self.assertTrue(tilde_snap.exists())
+            self.assertEqual(Path(json.loads(out_tilde)["out"]), tilde_snap.resolve())
+            m_tilde = re.search(
+                r'<script id="console-data" type="application/json">(.*?)</script>',
+                tilde_snap.read_text(encoding="utf-8"),
+                re.DOTALL,
+            )
+            self.assertIsNotNone(m_tilde)
+            self.assertEqual(
+                json.loads(m_tilde.group(1))["catalog"]["project"]["root"],
+                str(tilde_proj.resolve()),
+            )
+
+    def test_windows_system_proxy_git_pull_fallback(self) -> None:
+        with mock.patch.object(
+            rsi, "_read_wininet_proxy_settings", return_value=(1, "127.0.0.1:7897")
+        ):
+            self.assertEqual(
+                rsi._detect_windows_system_proxy(), "http://127.0.0.1:7897"
+            )
+        with mock.patch.object(
+            rsi,
+            "_read_wininet_proxy_settings",
+            return_value=(1, "http=127.0.0.1:7897;https=127.0.0.1:7898"),
+        ):
+            self.assertEqual(
+                rsi._detect_windows_system_proxy(), "http://127.0.0.1:7898"
+            )
+        with mock.patch.object(
+            rsi, "_read_wininet_proxy_settings", return_value=(0, "127.0.0.1:7897")
+        ):
+            self.assertIsNone(rsi._detect_windows_system_proxy())
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            (engine / ".git").mkdir()
+            fake_home = base / "home"
+            fake_home.mkdir()
+            (fake_home / ".codex").mkdir()
+
+            git_calls: list[list[str]] = []
+
+            def _fake_run_git(_root: Path, git_args: list[str]) -> tuple[int, str, str]:
+                git_calls.append(list(git_args))
+                if git_args == ["status", "--porcelain"]:
+                    return 0, "", ""
+                if git_args == ["remote"]:
+                    return 0, "origin\n", ""
+                if git_args == ["rev-parse", "--short", "HEAD"]:
+                    return 0, "5d7dcdc\n", ""
+                if git_args == ["pull", "--ff-only"]:
+                    return 1, "", "fatal: unable to access remote"
+                if git_args[:4] == [
+                    "-c",
+                    "http.proxy=http://127.0.0.1:7897",
+                    "-c",
+                    "https.proxy=http://127.0.0.1:7897",
+                ]:
+                    return 0, "Already up to date.\n", ""
+                return 0, "", ""
+
+            with (
+                mock.patch.object(rsi, "_run_git", side_effect=_fake_run_git),
+                mock.patch.object(rsi, "_has_explicit_proxy_env", return_value=False),
+                mock.patch.object(
+                    rsi,
+                    "_detect_windows_system_proxy",
+                    return_value="http://127.0.0.1:7897",
+                ),
+            ):
+                code_u, out_u, err_u = run_cli(
+                    ["--root", str(engine), "update", "--home", str(fake_home), "--json"]
+                )
+            self.assertEqual(code_u, 0, msg=f"stderr={err_u}\nstdout={out_u}")
+            rep = json.loads(out_u)
+            self.assertTrue(rep["ok"], msg=rep)
+            self.assertTrue(rep["git"]["pulled"])
+            self.assertEqual(rep["git"]["proxyFallback"], "http://127.0.0.1:7897")
+            self.assertIn("via Windows system proxy", rep["git"]["note"])
+            self.assertIn(["pull", "--ff-only"], git_calls)
+            self.assertIn(
+                [
+                    "-c",
+                    "http.proxy=http://127.0.0.1:7897",
+                    "-c",
+                    "https.proxy=http://127.0.0.1:7897",
+                    "pull",
+                    "--ff-only",
+                ],
+                git_calls,
+            )
 
 
 if __name__ == "__main__":

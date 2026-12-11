@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>__CONSOLE_TITLE__</title>
+  <style>
+/*__CONSOLE_CSS__*/
+  </style>
+</head>
+<body class="__CONSOLE_BODY_CLASS__">
+  <div class="console-shell" id="consoleShell">
+    <header class="topbar">
+      <div class="brand-block">
+        <span class="brand-mark" aria-hidden="true">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
+            <defs>
+              <linearGradient id="rsi-console-bg" x1="1.5" y1="1.5" x2="30.5" y2="30.5" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#0052CC" />
+                <stop offset="100%" stop-color="#4F46E5" />
+              </linearGradient>
+              <linearGradient id="rsi-console-rim" x1="2" y1="2" x2="30" y2="30" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.30" />
+                <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.08" />
+              </linearGradient>
+            </defs>
+            <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#rsi-console-bg)" />
+            <rect x="2" y="2" width="28" height="28" rx="7" stroke="url(#rsi-console-rim)" stroke-width="1" />
+            <path d="M 18.79 23.23 A 6.4 6.4 0 1 1 13.21 11.79 Q 17.63 10.18 22.8 9.5" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M 19.31 7.07 L 22.8 9.5 L 20.06 12.75" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="21.7" cy="18.91" r="2.1" fill="#99C8FF" />
+          </svg>
+        </span>
+        <div class="brand-copy">
+          <div class="brand-title-row">
+            <h1>AgentRSI 可视化控制台</h1>
+            <span class="pill mode-pill" id="modeBadge">离线静态快照</span>
+          </div>
+          <p class="brand-sub" id="topSubtitle"></p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span class="pill health-pill" id="healthBadge">检查中</span>
+        <button class="btn btn-ghost" type="button" id="themeToggleBtn" title="切换浅色/深色主题 (D)">明暗主题</button>
+        <button class="btn btn-ghost" type="button" id="refreshBtn" hidden>刷新状态</button>
+        <button class="btn btn-danger-ghost" type="button" id="shutdownBtn" hidden>关闭服务</button>
+      </div>
+    </header>
+
+    <div class="cli-hint-bar" id="cliHintBar" hidden>
+      <div class="cli-hint-copy">
+        <strong id="cliHintTitle">CLI 命令提示</strong>
+        <code id="cliHintCode"></code>
+      </div>
+      <div class="cli-hint-actions">
+        <button class="btn btn-accent btn-sm" type="button" id="cliHintCopyBtn">复制命令</button>
+        <button class="btn btn-ghost btn-sm" type="button" id="cliHintCloseBtn">收起</button>
+      </div>
+    </div>
+
+    <nav class="tab-bar" role="tablist" aria-label="控制台主视图">
+      <button class="tab-btn" type="button" role="tab" data-tab="overview" aria-selected="true">运行态势与多端拓扑</button>
+      <button class="tab-btn" type="button" role="tab" data-tab="files" aria-selected="false">个人空间与引擎文件</button>
+      <button class="tab-btn" type="button" role="tab" data-tab="experience" aria-selected="false">经验漏斗与进化血缘</button>
+      <button class="tab-btn" type="button" role="tab" data-tab="budgets" aria-selected="false">防腐化与预算水位</button>
+    </nav>
+
+    <main class="main-stage">
+      <section class="tab-panel is-active" id="panel-overview" data-panel="overview" role="tabpanel"></section>
+      <section class="tab-panel" id="panel-files" data-panel="files" role="tabpanel" hidden></section>
+      <section class="tab-panel" id="panel-experience" data-panel="experience" role="tabpanel" hidden></section>
+      <section class="tab-panel" id="panel-budgets" data-panel="budgets" role="tabpanel" hidden></section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script id="console-data" type="application/json">__CONSOLE_DATA_JSON__</script>
+  <script>
+/*__CONSOLE_JS__*/
+  </script>
+</body>
+</html>

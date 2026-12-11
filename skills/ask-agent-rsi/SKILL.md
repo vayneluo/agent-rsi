@@ -32,6 +32,7 @@ python <engine>/scripts/rsi.py catalog --project <当前项目根目录>
 
 结合 `catalog` 查到的本机真实已接入客户端、个人空间待确认/已沉淀条数与生效技能列表，用直白语言解答：
 - **日常记经验**：开发途中零打断，任务末尾出现候选提示时回复「沉淀 1」即可写入 `~/.agent-rsi/`（CLI：`rsi.py add` / `rsi.py promote`）。
+- **可视化控制台检视与操作**：随时说「打开 RSI 看板」或「可视化查看引擎状态与积累文件」，在本地浏览器直观查看运行态势、多端挂载拓扑、`~/.agent-rsi/` 文件与历史沙盘，并在线批阅经验与编辑个人规则（CLI：`rsi.py console --detach` / `--snapshot`）。
 - **批量复盘与提炼**：随时说「复盘经验」或 `/learn`，查看待确认候选并决定保留、写入 `rules/personal.md`、提炼为个人技能或归档（CLI：`rsi.py status` / `rsi.py dashboard`）。
 - **交互拍板沙盘**：遇多方案权衡或复杂改版时说「出个交互沙盘」，离线编译单文件 HTML 点选确认后复制回执（CLI：`rsi.py render-ui <template.oui>`）。
 - **新建个人技能与跨机同步**：专属技能落在 `~/.agent-rsi/skills/<name>/SKILL.md` 后运行 `sync` 全端生效；`~/.agent-rsi/` 可关联私有 Git 仓库跨电脑同步（`engine/` 与 `catalog.md` 已默认忽略）。
@@ -46,6 +47,7 @@ python <engine>/scripts/rsi.py catalog --project <当前项目根目录>
 2. **工单核对与多单隔离交付**：涉及需求/缺陷单号、待办截图、关联前置单排查、隔离 worktree 实现与独立审查闭环 → 协同 `jira-issue-delivery`。
 3. **高复杂度决策与页面改版对齐**：涉及 ≥2 套架构方案权衡、跨模块大改，或多页签显隐与存量字段兼容边界 → 按门禁协同 `openui-workbench` 编译交互拍板沙盘。
 4. **经验沉淀与个人技能提炼**：任务收尾发现可复用纠偏、排障盲区，或要把高频项目流程提炼为个人技能 → 协同 `rsi-steward` 完成采样、复盘与脱敏入库。
+5. **可视化状态检视与资产浏览**：用户要求打开 RSI 看板、查看引擎挂载状态或浏览积累的文件与经验血缘 → 协同 `rsi-console`（CLI：`rsi.py console`）。
 
 ### 3. 升级、同步与健康自愈
 
