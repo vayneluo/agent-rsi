@@ -4,6 +4,9 @@
 *.pem
 *.key
 *.local.md
+*.local.jsonl
+*.local.json
+*.local.html
 
 # Local/editor artifacts
 .DS_Store

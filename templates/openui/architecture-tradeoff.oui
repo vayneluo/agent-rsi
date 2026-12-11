@@ -1,0 +1,51 @@
+// AgentRSI OpenUI 模板：多方案架构权衡拍板台
+root = Card([header, summary, tabs, decisionForm])
+
+$plan = "plan_a"
+$rollout = "incremental"
+$note = ""
+
+header = CardHeader("架构方案权衡拍板台", "≥2 套方案与跨端契约影响对比 · 确认后进入实施")
+summary = Callout("info", "推荐结论", "优先采用方案 A（增量无损演进），复用现有权限与状态校验，风险最低且支持按模块灰度。")
+
+tabs = Tabs([tabCompare, tabContract, tabMigration])
+
+tabCompare = TabItem("compare", "方案对比", [compareTable])
+compareTable = Table([
+  Col("评估维度", ["影响范围", "存量数据", "回滚成本", "交付周期"]),
+  Col("方案 A（推荐 · 增量演进）", [
+    "5 个核心文件，单仓向后兼容",
+    "原样透传历史值，无需停机迁移",
+    "单分支一键回退，零数据损耗",
+    "1 个迭代内闭环 + 独立 OCR 审查"
+  ]),
+  Col("方案 B（全量重构）", [
+    "14+ 文件，涉及跨端接口破坏性变更",
+    "需新增全量回填 SQL 与双写窗口",
+    "需同步回退前端、后端与库表结构",
+    "需拆多单并协调跨仓封板"
+  ])
+])
+
+tabContract = TabItem("contract", "跨端契约矩阵", [contractTable])
+contractTable = Table([
+  Col("契约项", ["隐藏分区字段", "附件槽位枚举", "并发保存串联"]),
+  Col("前端处理", ["界面隐藏但提交原样透传", "扩展分类配置与上传入口", "携带单调版本号顺序提交"]),
+  Col("后端校验", ["保留原字段反序列化", "同步更新白名单枚举", "校验版本冲突返回提示"]),
+  Col("兼容策略", ["旧记录编辑不丢数据", "双端单测锁定集合", "支持部分失败原地重试"])
+])
+
+tabMigration = TabItem("migration", "实施拓扑", [migrationSteps])
+migrationSteps = Steps([
+  StepsItem("1. 锁定契约与边界", "确认方案选择与未定稿排除项，生成本轮拍板回执"),
+  StepsItem("2. 隔离工作区实施", "按文件冲突拓扑派发 Worker，禁止自动提交"),
+  StepsItem("3. 独立审查与验证", "100% 变更生产文件 OCR + 定向单测 + 存量回归")
+])
+
+decisionForm = Form("archDecision", formActions, [planField, rolloutField, noteField])
+planField = FormControl("目标方案", Select("plan", [SelectItem("plan_a", "采纳方案 A（增量无损演进 · 推荐）"), SelectItem("plan_b", "采纳方案 B（全量重构）"), SelectItem("hold", "暂缓实施，补充调研")], "选择拍板方案", null, $plan))
+rolloutField = FormControl("发版策略", Select("rollout", [SelectItem("incremental", "增量发布（不含破坏性 SQL）"), SelectItem("full", "全量发布（含数据脚本窗口）")], "选择发版节奏", null, $rollout))
+noteField = FormControl("补充约束", Input("note", "可选：补充验收约束或需排除的边缘项...", "text", null, $note))
+formActions = Buttons([
+  Button("确认并写入拍板回执", @ToAssistant("确认架构拍板方案", { plan: $plan, rollout: $rollout, note: $note }), "primary")
+])

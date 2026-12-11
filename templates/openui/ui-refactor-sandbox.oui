@@ -1,0 +1,41 @@
+// AgentRSI OpenUI 模板：多页签与表单重构编码前结构沙盘
+root = Card([header, guardCallout, tabs, boundaryForm])
+
+$passthrough = "preserve"
+$unsettled = "exclude"
+$remark = ""
+
+header = CardHeader("多页签表单重构 · 编码前结构沙盘", "对齐可见分区、隐藏透传字段与未定稿排除边界")
+guardCallout = Callout("warning", "无损数据红线", "界面隐藏的旧分区字段在保存接口中必须原样透传历史值；关联前置单未定稿模块本轮默认排除。")
+
+tabs = Tabs([tabVisible, tabHidden, tabExcluded])
+
+tabVisible = TabItem("visible", "可见页签重组", [visibleTable])
+visibleTable = Table([
+  Col("目标页签", ["基础资料", "资质与附件", "审批与状态"]),
+  Col("承载分区", ["核心档案 + 联系信息", "内联上传 + 分类槽位", "状态流转 + 历史记录"]),
+  Col("交互变更", ["保持紧凑列表，完整详情放抽屉", "移除附件同步清理失效引用 ID", "复用既有权限与状态校验"]),
+  Col("完善度口径", ["仅统计当前可见必填项", "人工与 AI 已存均计入", "只读视图不计入缺失"])
+])
+
+tabHidden = TabItem("hidden", "隐藏透传字段", [hiddenTable])
+hiddenTable = Table([
+  Col("存量字段组", ["旧扩展属性组", "历史归档备注"]),
+  Col("界面状态", ["前端隐藏不展示", "仅历史详情只读"]),
+  Col("保存提交行为", ["原样透传初始历史值", "禁止置空或覆盖写"]),
+  Col("回归验证点", ["编辑保存后重进不丢失", "旧数据与新数据双路径复测"])
+])
+
+tabExcluded = TabItem("excluded", "排除未定稿范围", [excludedSteps])
+excludedSteps = Steps([
+  StepsItem("前置单待确认分区", "经关联单评论核验仍未定稿，明确排除出本轮实现"),
+  StepsItem("跨仓大改白名单", "若后端枚举未同步就绪，本轮不提前暴露对应槽位入口")
+])
+
+boundaryForm = Form("refactorBoundary", confirmActions, [passField, scopeField, remarkField])
+passField = FormControl("存量字段策略", Select("passthrough", [SelectItem("preserve", "严格原样透传历史值（推荐）"), SelectItem("clear", "经产品明确授权后允许清空")], "选择隐藏字段策略", null, $passthrough))
+scopeField = FormControl("未定稿处理", Select("unsettled", [SelectItem("exclude", "排除未定稿分区，仅交付已确认范围（推荐）"), SelectItem("wait", "挂起本单，等待前置单定稿")], "选择未定稿边界", null, $unsettled))
+remarkField = FormControl("补充要求", Input("remark", "可选：补充特殊页签定位或窄屏验收要求...", "text", null, $remark))
+confirmActions = Buttons([
+  Button("锁定重构边界并生成回执", @ToAssistant("确认多页签表单重构边界", { passthrough: $passthrough, unsettled: $unsettled, remark: $remark }), "primary")
+])

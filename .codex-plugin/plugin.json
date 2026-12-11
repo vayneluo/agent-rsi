@@ -1,0 +1,40 @@
+{
+  "name": "agent-toolbox",
+  "version": "2.0.0",
+  "description": "个人递归自进化（AgentRSI）与跨 Agent 工具箱：规则基线、双层脱敏经验账本、受控 90/10 OpenUI 拍板沙盘与 Jira 工程交付工作流。",
+  "author": {
+    "name": "vayneluo",
+    "url": "https://github.com/vayneluo"
+  },
+  "homepage": "https://vayneluo.github.io/agent-toolbox/",
+  "repository": "https://github.com/vayneluo/agent-toolbox",
+  "license": "MIT",
+  "keywords": [
+    "rsi",
+    "self-improvement",
+    "skills",
+    "openui",
+    "jira",
+    "agent-toolbox"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "AgentRSI · Agent Toolbox",
+    "shortDescription": "个人自我进化与跨 Agent 经验沉淀微系统",
+    "longDescription": "将日常交付中的纠偏、架构取舍、审查盲区与交付仪式沉淀为跨 Agent 共享的规则、技能与脱敏账本，内置 90/10 受控 OpenUI 拍板沙盘与防泄密体检。",
+    "developerName": "vayneluo",
+    "category": "Productivity",
+    "capabilities": [
+      "Write",
+      "Interactive"
+    ],
+    "websiteURL": "https://vayneluo.github.io/agent-toolbox/",
+    "supportURL": "https://github.com/vayneluo/agent-toolbox/issues",
+    "defaultPrompt": [
+      "复盘近期本地经验候选，脱敏并建议沉淀去向",
+      "针对当前多方案或跨页签重构生成受控 OpenUI 交互拍板沙盘",
+      "按 jira-issue-delivery 流程核对单据并输出四要素研判"
+    ],
+    "brandColor": "#0052CC"
+  }
+}

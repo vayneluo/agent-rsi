@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent RSI · Agent Toolbox 2.0 — 个人自我进化与经验沉淀微系统</title>
+  <meta name="description" content="把日常交付中的纠偏、取舍与审查盲区，沉淀成所有 Agent 共享的肌肉记忆。双层脱敏经验账本、跨 Agent 实时同源挂载、受控 90/10 OpenUI 拍板沙盘。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./theme.js"></script>
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a class="nav-brand" href="#install">
+        <span class="brand-mark">RSI</span>
+        <span>Agent RSI</span>
+        <span class="brand-ver">v2.0</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#install">安装装配</a>
+        <a href="#architecture">五层微内核</a>
+        <a href="#flywheel">RSI 飞轮与体检</a>
+        <a href="#openui">90/10 OpenUI 沙盘</a>
+        <a href="#ledger">实时台账与技能</a>
+      </nav>
+      <div class="nav-actions">
+        <div class="theme-pill" role="group" aria-label="主题切换">
+          <button type="button" data-theme-option="light" aria-pressed="true">浅色</button>
+          <button type="button" data-theme-option="dark" aria-pressed="false">深色</button>
+        </div>
+        <span class="kbd-hint" title="按 D 快速切换深浅主题"><kbd>D</kbd></span>
+        <a class="nav-gh" href="https://github.com/vayneluo/agent-toolbox" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Section 1: Hero & Multi-Agent Install Console -->
+    <section id="install" class="hero">
+      <div class="hero-field-wrap" aria-hidden="true">
+        <svg id="hero-dot-field" class="hero-field"></svg>
+      </div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <span class="micro-label"><span class="dot"></span>RECURSIVE SELF-IMPROVEMENT · GIT-NATIVE MICRO-KERNEL</span>
+          <h1 class="hero-title">Agent <span class="accent">RSI</span></h1>
+          <p class="hero-sub">Agent Toolbox · 个人自我进化与经验沉淀微系统</p>
+          <p class="hero-tagline">把日常交付中的纠偏、取舍与审查盲区，沉淀成所有 Agent 共享的肌肉记忆。</p>
+          <ul class="hero-checks">
+            <li><span class="check-ico">✓</span>双层公私隔离账本 · <code>doctor</code> 防泄密零告警门禁</li>
+            <li><span class="check-ico">✓</span>单源实时挂载 · 跨 Agent 零分叉（split-brain）同步</li>
+            <li><span class="check-ico">✓</span>90/10 受控 OpenUI · 纯文本保底不喧宾夺主</li>
+          </ul>
+        </div>
+
+        <div class="console-card" aria-label="多 Agent 装配控制台">
+          <div class="console-head">
+            <div>
+              <span class="micro-label">MULTI-AGENT INSTALL CONSOLE</span>
+              <h2>选择你的 Agent</h2>
+            </div>
+            <div class="os-switch" role="group" aria-label="操作系统切换">
+              <button type="button" data-os="win" class="is-active">Windows PowerShell</button>
+              <button type="button" data-os="posix">macOS · Linux</button>
+            </div>
+          </div>
+
+          <div id="agent-grid" class="agent-grid" role="radiogroup" aria-label="12 款编码 Agent 客户端"></div>
+
+          <div id="mode-bar" class="mode-bar" role="tablist" aria-label="装配模式"></div>
+
+          <div class="terminal-box">
+            <div class="term-top">
+              <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span id="term-title" class="term-title">配置 AgentRSI · Antigravity · 实时同源挂载</span>
+              <span class="term-badge">READY</span>
+            </div>
+            <pre id="term-code" class="term-body"></pre>
+            <div class="term-foot">
+              <div class="term-meta">
+                <span>ledger · git-native jsonl</span>
+                <span>privacy · doctor-gated</span>
+                <span>openui · 90/10 gated</span>
+              </div>
+              <button id="copy-install-btn" class="copy-btn" type="button">复制指令</button>
+            </div>
+          </div>
+
+          <div class="micro-hints">
+            <div class="hint-item"><span class="hint-num">01</span>仅依赖 Python 3.10+ 标准库，零第三方 pip 包。</div>
+            <div class="hint-item"><span class="hint-num">02</span>支持 <code>--dry-run</code> 先预览变更，绝不覆盖私有规则块。</div>
+            <div class="hint-item"><span class="hint-num">03</span>Windows 自动使用目录联接（Junction），无需管理员权限。</div>
+            <div class="hint-item"><span class="hint-num">04</span>拉取仓库更新后，全部已挂载 Agent 实时生效。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Five-Layer Micro-Kernel Explorer -->
+    <section id="architecture" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="micro-label"><span class="dot"></span>02 · FIVE-LAYER MICRO-KERNEL</span>
+            <h2>五层微内核架构浏览器</h2>
+            <p>用最小文件集合承接规则、记忆、技能、模板与自动化脚本，每一层都有明确的公私隔离边界与上下文预算硬顶。</p>
+          </div>
+          <div class="badge-row">
+            <span class="pill accent">规则预算 ≤ 24 KB</span>
+            <span class="pill accent">SKILL.md 软上限 ≤ 120 行</span>
+            <span class="pill local">*.local.* 永不入 Git</span>
+          </div>
+        </div>
+
+        <div class="arch-layout">
+          <div id="layer-list" class="layer-list" role="tablist" aria-label="微内核五层目录"></div>
+          <div id="layer-detail" class="arch-detail" role="tabpanel"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Low-Interruption RSI Flywheel & Privacy Doctor -->
+    <section id="flywheel" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="micro-label"><span class="dot"></span>03 · LOW-INTERRUPTION FLYWHEEL &amp; PRIVACY DOCTOR</span>
+            <h2>低打扰自进化飞轮与防泄密体检</h2>
+            <p>干活中途零打断：仅在 4 类高信噪比信号出现时静默暂存本地，经三级分级确认与 <code>rsi.py doctor</code> 零泄密门禁后四向分流。</p>
+          </div>
+        </div>
+
+        <div id="stage-grid" class="stage-grid" role="tablist" aria-label="飞轮四阶段"></div>
+
+        <div class="flywheel-split">
+          <div id="stage-detail" class="arch-detail"></div>
+          <div class="panel">
+            <div class="sim-tabs" id="sim-tabs" role="tablist" aria-label="终端交互模拟">
+              <button type="button" class="sim-btn is-active" data-sim="l1">L1 尾注采样</button>
+              <button type="button" class="sim-btn" data-sim="doctor">doctor 防泄密拦截</button>
+              <button type="button" class="sim-btn" data-sim="promote">promote 血缘入库</button>
+            </div>
+            <pre id="sim-output" class="sim-output"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Controlled Generative UI — 90/10 OpenUI Gate & Live Sandbox -->
+    <section id="openui" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="micro-label"><span class="dot"></span>04 · CONTROLLED GENERATIVE UI · 90/10 GATE</span>
+            <h2>受控生成式 UI 与实时交互沙盘</h2>
+            <p>90% 日常协作坚持纯文本直出，仅在跨过非线性复杂度阈值时触发 <code>openui-workbench</code>，并用「拍板回执栏」把交互收敛为一句可复制确认口令。</p>
+          </div>
+          <div class="badge-row">
+            <span class="pill public">保底：正文保留 ≤10 行纯文本</span>
+            <span class="pill local">熔断：回「纯文本 / 关 UI」即停</span>
+          </div>
+        </div>
+
+        <div class="ratio-card">
+          <div class="ratio-bar" aria-label="90% 纯文本与 10% 受控 OpenUI 比例">
+            <div class="ratio-text">90% 纯文本直出（四不用）</div>
+            <div class="ratio-ui">10% OpenUI</div>
+          </div>
+          <div id="scenario-chips" class="chip-row" role="tablist" aria-label="典型决策场景"></div>
+          <div id="gate-verdict" class="gate-verdict"></div>
+        </div>
+
+        <div class="sandbox-grid">
+          <div class="code-pane">
+            <div class="pane-head">
+              <span>ui-refactor-sandbox.oui · OpenUI Lang 1.0</span>
+              <span class="pill">~25 lines</span>
+            </div>
+            <pre id="oui-demo-code" class="oui-code"></pre>
+          </div>
+
+          <div class="preview-pane">
+            <div class="pane-head">
+              <span>Live Interactive Sandbox Preview</span>
+              <span class="pill accent">Zero-Backend · Offline Ready</span>
+            </div>
+            <div class="preview-body">
+              <div id="preview-tabs" class="preview-tabs" role="tablist" aria-label="沙盘交互页签"></div>
+              <div id="preview-tab-content"></div>
+              <div id="preview-checks" class="preview-checks"></div>
+            </div>
+            <div class="sandbox-receipt">
+              <span class="micro-label" style="color: var(--accent);">拍板回执</span>
+              <code id="demo-receipt"></code>
+              <button id="copy-receipt-btn" class="copy-btn" type="button">复制回执</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Live Skills Health & Public Experience Ledger -->
+    <section id="ledger" class="section">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="micro-label"><span class="dot"></span>05 · LIVE SKILLS HEALTH &amp; PUBLIC LEDGER</span>
+            <h2>技能健康预算与公开脱敏台账</h2>
+            <p>以下数据由 <code>python scripts/rsi.py render</code> 从 <code>learning/observations.jsonl</code> 与仓库 <code>SKILL.md</code> 实时确定性生成。</p>
+          </div>
+          <div id="ledger-summary-badges" class="badge-row"></div>
+        </div>
+
+        <div id="skills-health-grid" class="skills-grid"></div>
+
+        <div class="ledger-toolbar">
+          <div id="ledger-cats" class="cat-pills" role="tablist" aria-label="经验分类筛选"></div>
+          <input id="ledger-search" class="ledger-search" type="search" placeholder="搜索 OBS 编号、场景、建议动作或血缘路径..." aria-label="搜索公开经验台账" />
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width: 148px;">编号 / 日期</th>
+                <th style="width: 112px;">类别 / 信号</th>
+                <th>场景和依据</th>
+                <th>建议动作及适用范围</th>
+                <th style="width: 170px;">状态与血缘</th>
+              </tr>
+            </thead>
+            <tbody id="ledger-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div><strong>AgentRSI · Agent Toolbox 2.0</strong> — Git-native personal self-improvement micro-system. MIT License.</div>
+      <div class="footer-links">
+        <a href="https://github.com/vayneluo/agent-toolbox" target="_blank" rel="noopener">Repository</a>
+        <a href="https://github.com/vayneluo/agent-toolbox/blob/main/learning/inbox.md" target="_blank" rel="noopener">Inbox</a>
+        <a href="https://github.com/vayneluo/agent-toolbox/blob/main/rules/AGENTS.md" target="_blank" rel="noopener">Rules</a>
+        <a href="#install">Back to top ↑</a>
+      </div>
+    </div>
+  </footer>
+
+  <div id="global-toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="./ledger-data.js"></script>
+  <script src="./field.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
