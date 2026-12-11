@@ -29,16 +29,16 @@ window.AGENT_RSI_DATA = {
     },
     "promotedWithLineage": 12,
     "lineageRatio": 0.444,
-    "skillCount": 3,
-    "ruleBytes": 4595,
+    "skillCount": 4,
+    "ruleBytes": 4907,
     "ruleByteLimit": 24000
   },
   "rules": [
     {
       "path": "rules/AGENTS.md",
       "description": "AgentRSI 跨 Agent 协作总规矩：澄清门禁、最小无损改动、Git 安全边界、低打扰 RSI 经验闭环与 90/10 受控 OpenUI 门禁。",
-      "lines": 64,
-      "bytes": 4595,
+      "lines": 66,
+      "bytes": 4907,
       "byteLimit": 24000,
       "status": "ok",
       "promotedIds": [
@@ -51,6 +51,23 @@ window.AGENT_RSI_DATA = {
     }
   ],
   "skills": [
+    {
+      "id": "ask-agent-rsi",
+      "name": "ask-agent-rsi",
+      "path": "skills/ask-agent-rsi/SKILL.md",
+      "description": "AgentRSI 全景总管家与多技能协同导航：解答 AgentRSI 使用方法、命令与口令、目录隔离与升级问题，盘点并协调当前业务项目技能、个人进化空间技能与官方内置技能的组合调用。在用户询问如何使用 AgentRSI、盘点可用技能、不确定该加载哪个技能、请求协调多技能工作流或调用 ask-agent-rsi 时触发。",
+      "lines": 60,
+      "bytes": 5654,
+      "softLimit": 120,
+      "hardLimit": 150,
+      "status": "ok",
+      "references": [
+        "skills/ask-agent-rsi/references/engine-catalog.md"
+      ],
+      "promotedIds": [],
+      "promotedCount": 0,
+      "frontmatterOk": true
+    },
     {
       "id": "rsi-steward",
       "name": "rsi-steward",

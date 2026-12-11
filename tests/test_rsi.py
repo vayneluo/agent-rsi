@@ -642,12 +642,22 @@ class TestAgentRSI(unittest.TestCase):
             payload = json.loads(payload_str)
             self.assertEqual(payload["stats"]["total"], 27)
             self.assertEqual(len(payload["observations"]), 27)
-            self.assertEqual(len(payload["skills"]), 3)
+            self.assertEqual(len(payload["skills"]), 4)
+            self.assertEqual(payload["skills"][0]["id"], "ask-agent-rsi")
 
+            cat_1 = (repo / "skills" / "ask-agent-rsi" / "references" / "engine-catalog.md").read_text(
+                encoding="utf-8"
+            )
             code2, _, err2 = run_cli(["--root", str(repo), "render", "--engine"])
             self.assertEqual(code2, 0, msg=err2)
             self.assertEqual(inbox_1, (repo / "learning" / "inbox.md").read_text(encoding="utf-8"))
             self.assertEqual(js_1, (repo / "site" / "ledger-data.js").read_text(encoding="utf-8"))
+            self.assertEqual(
+                cat_1,
+                (repo / "skills" / "ask-agent-rsi" / "references" / "engine-catalog.md").read_text(
+                    encoding="utf-8"
+                ),
+            )
 
     def test_promote_blocks_sensitive_leak(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1281,13 +1291,17 @@ class TestAgentRSI(unittest.TestCase):
 
     def test_codex_plugin_default_prompt_and_ci_install_hygiene(self) -> None:
         root_plugin = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
+        agy_plugin = json.loads(
+            (REPO_ROOT / ".antigravity-plugin" / "plugin.json").read_text(encoding="utf-8")
+        )
         codex_plugin = json.loads(
             (REPO_ROOT / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8")
         )
         default_prompt = codex_plugin["interface"]["defaultPrompt"]
         self.assertIsInstance(default_prompt, list)
-        self.assertEqual(len(default_prompt), 3)
+        self.assertEqual(len(default_prompt), 4)
         self.assertEqual(default_prompt, root_plugin["suggestedPrompts"])
+        self.assertEqual(default_prompt, agy_plugin["suggestedPrompts"])
 
         pages_yml = (REPO_ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
         self.assertIn("timeout-minutes: 10", pages_yml)
@@ -1847,6 +1861,252 @@ class TestAgentRSI(unittest.TestCase):
             [],
             msg="Legacy brand strings found outside migration constants:\n" + "\n".join(offenders),
         )
+
+    def test_engine_catalog_auto_renders_idempotently_and_doctor_catches_drift(self) -> None:
+        skill_md = REPO_ROOT / "skills" / "ask-agent-rsi" / "SKILL.md"
+        real_catalog = REPO_ROOT / "skills" / "ask-agent-rsi" / "references" / "engine-catalog.md"
+        self.assertTrue(skill_md.exists(), msg="Missing skills/ask-agent-rsi/SKILL.md")
+        self.assertLessEqual(
+            len(skill_md.read_text(encoding="utf-8").splitlines()),
+            rsi.SKILL_SOFT_LINE_LIMIT,
+        )
+        self.assertTrue(real_catalog.exists(), msg="Missing auto-generated engine-catalog.md")
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = clone_repo_subset(Path(td) / "repo")
+            catalog_path = repo / "skills" / "ask-agent-rsi" / "references" / "engine-catalog.md"
+            site_js_path = repo / "site" / "ledger-data.js"
+
+            # Delete engine-catalog.md -> doctor must fail with render_drift
+            if catalog_path.exists():
+                catalog_path.unlink()
+            doc_missing = rsi.run_doctor(repo)
+            self.assertFalse(doc_missing["ok"])
+            self.assertTrue(
+                any(
+                    e["kind"] == "render_drift"
+                    and e["file"] == "skills/ask-agent-rsi/references/engine-catalog.md"
+                    for e in doc_missing["errors"]
+                ),
+                msg=f"Expected render_drift for engine-catalog.md, got: {doc_missing['errors']}",
+            )
+
+            # Single render --engine must achieve fixed-point idempotence immediately
+            code1, _, err1 = run_cli(["--root", str(repo), "render", "--engine"])
+            self.assertEqual(code1, 0, msg=err1)
+            self.assertTrue(catalog_path.exists())
+            self.assertTrue(site_js_path.exists())
+
+            doc_after = rsi.run_doctor(repo)
+            self.assertTrue(doc_after["ok"], msg=f"doctor errors: {doc_after['errors']}")
+            self.assertEqual(doc_after["errorCount"], 0)
+            self.assertEqual(doc_after["warningCount"], 0)
+
+            cat_1 = catalog_path.read_text(encoding="utf-8")
+            js_1 = site_js_path.read_text(encoding="utf-8")
+            for expected_skill in (
+                "ask-agent-rsi",
+                "rsi-steward",
+                "openui-workbench",
+                "jira-issue-delivery",
+            ):
+                self.assertIn(f"`{expected_skill}`", cat_1)
+            for expected_cmd in ("`update`", "`catalog`"):
+                self.assertIn(expected_cmd, cat_1)
+
+            payload_str = js_1.split("window.AGENT_RSI_DATA = ", 1)[1].rstrip().rstrip(";")
+            payload = json.loads(payload_str)
+            ask_entry = next(s for s in payload["skills"] if s["id"] == "ask-agent-rsi")
+            self.assertIn(
+                "skills/ask-agent-rsi/references/engine-catalog.md",
+                ask_entry["references"],
+            )
+
+            # Second render --engine must produce byte-for-byte identical output
+            code2, _, err2 = run_cli(["--root", str(repo), "render", "--engine"])
+            self.assertEqual(code2, 0, msg=err2)
+            self.assertEqual(cat_1, catalog_path.read_text(encoding="utf-8"))
+            self.assertEqual(js_1, site_js_path.read_text(encoding="utf-8"))
+
+    def test_catalog_panoramic_three_tier_discovery_and_update_autosync(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+            business_project = base / "business-project"
+            business_project.mkdir()
+
+            # Tier 1: Business project instruction files & skills (including engine override)
+            (business_project / "AGENTS.md").write_text("# Project Rules\n- Use strict types.\n", encoding="utf-8")
+            (business_project / "notes.local.md").write_text("# Local Notes\n- Private draft.\n", encoding="utf-8")
+            proj_deploy = business_project / ".agents" / "skills" / "proj-deploy" / "SKILL.md"
+            proj_deploy.parent.mkdir(parents=True, exist_ok=True)
+            proj_deploy.write_text(
+                "---\nname: proj-deploy\ndescription: Project deployment helper.\n---\n\n# Deploy\n",
+                encoding="utf-8",
+            )
+            proj_jira = business_project / ".claude" / "skills" / "jira-issue-delivery" / "SKILL.md"
+            proj_jira.parent.mkdir(parents=True, exist_ok=True)
+            proj_jira.write_text(
+                "---\nname: jira-issue-delivery\ndescription: Project-specific Jira override.\n---\n\n# Jira\n",
+                encoding="utf-8",
+            )
+
+            # Tier 2: Personal skills (one unique, one overriding engine openui-workbench)
+            my_habit = rsi_home / "skills" / "my-habit" / "SKILL.md"
+            my_habit.parent.mkdir(parents=True, exist_ok=True)
+            my_habit.write_text(
+                "---\nname: my-habit\ndescription: Personal habit skill.\n---\n\n# Habit\n",
+                encoding="utf-8",
+            )
+            pers_openui = rsi_home / "skills" / "openui-workbench" / "SKILL.md"
+            pers_openui.parent.mkdir(parents=True, exist_ok=True)
+            pers_openui.write_text(
+                "---\nname: openui-workbench\ndescription: Personal OpenUI override.\n---\n\n# OpenUI\n",
+                encoding="utf-8",
+            )
+
+            # Standalone sync without config.json must NOT create catalog.md
+            code_pre, _, err_pre = run_cli(
+                ["--root", str(engine), "sync", "--agents", "auto", "--home", str(fake_home)]
+            )
+            self.assertEqual(code_pre, 0, msg=err_pre)
+            self.assertFalse((rsi_home / "config.json").exists())
+            self.assertFalse((rsi_home / "catalog.md").exists())
+
+            # Bootstrap must auto-generate ~/.agent-rsi/catalog.md & ignore it in .gitignore
+            code_b, _, err_b = run_cli(
+                ["--root", str(engine), "bootstrap", "--home", str(fake_home)]
+            )
+            self.assertEqual(code_b, 0, msg=err_b)
+            personal_catalog = rsi_home / "catalog.md"
+            self.assertTrue(personal_catalog.exists())
+            cat_text = personal_catalog.read_text(encoding="utf-8")
+            self.assertIn("my-habit", cat_text)
+            self.assertIn("ask-agent-rsi", cat_text)
+            self.assertIn("catalog.md", (rsi_home / ".gitignore").read_text(encoding="utf-8"))
+            self.assertTrue(
+                rsi.is_link_or_junction(fake_home / ".agents" / "skills" / "ask-agent-rsi")
+            )
+
+            # Panoramic 3-tier JSON catalog against business_project
+            code_c, out_c, err_c = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "catalog",
+                    "--project",
+                    str(business_project),
+                    "--home",
+                    str(fake_home),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code_c, 0, msg=err_c)
+            report = json.loads(out_c)
+
+            # Tier 1 checks
+            self.assertTrue(report["project"]["provided"])
+            self.assertTrue(report["project"]["exists"])
+            self.assertFalse(report["project"]["isEngineRepo"])
+            proj_skill_ids = {s["id"] for s in report["project"]["skills"]}
+            self.assertEqual(proj_skill_ids, {"proj-deploy", "jira-issue-delivery"})
+            instr_paths = {f["path"] for f in report["project"]["instructionFiles"]}
+            self.assertIn("AGENTS.md", instr_paths)
+            self.assertIn("notes.local.md", instr_paths)
+
+            # Tier 2 checks
+            self.assertTrue(report["personal"]["initialized"])
+            pers_map = {s["id"]: s for s in report["personal"]["personalSkills"]}
+            self.assertFalse(pers_map["my-habit"]["overridesEngine"])
+            self.assertTrue(pers_map["openui-workbench"]["overridesEngine"])
+
+            # Effective 3-tier precedence resolution checks
+            eff_map = {s["id"]: s for s in report["effectiveSkills"]}
+            self.assertEqual(eff_map["proj-deploy"]["scope"], "project")
+            self.assertEqual(eff_map["proj-deploy"]["overrides"], [])
+            self.assertEqual(eff_map["jira-issue-delivery"]["scope"], "project")
+            self.assertEqual(eff_map["jira-issue-delivery"]["overrides"], ["engine"])
+            self.assertEqual(eff_map["openui-workbench"]["scope"], "personal")
+            self.assertEqual(eff_map["openui-workbench"]["overrides"], ["engine"])
+            self.assertEqual(eff_map["my-habit"]["scope"], "personal")
+            self.assertEqual(eff_map["my-habit"]["overrides"], [])
+            self.assertEqual(eff_map["ask-agent-rsi"]["scope"], "engine")
+            self.assertEqual(eff_map["rsi-steward"]["scope"], "engine")
+
+            # Human-readable catalog summary
+            code_h, out_h, err_h = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "catalog",
+                    "--project",
+                    str(business_project),
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code_h, 0, msg=err_h)
+            self.assertIn("=== AgentRSI Panoramic Catalog ===", out_h)
+            self.assertIn("proj-deploy", out_h)
+            self.assertIn("my-habit", out_h)
+            self.assertIn("ask-agent-rsi", out_h)
+
+            # Update & sync must automatically refresh ~/.agent-rsi/catalog.md
+            new_habit = rsi_home / "skills" / "update-synced-habit" / "SKILL.md"
+            new_habit.parent.mkdir(parents=True, exist_ok=True)
+            new_habit.write_text(
+                "---\nname: update-synced-habit\ndescription: Added before update.\n---\n\n# Updated\n",
+                encoding="utf-8",
+            )
+            code_u, _, err_u = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "update",
+                    "--skip-pull",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code_u, 0, msg=err_u)
+            self.assertIn("update-synced-habit", personal_catalog.read_text(encoding="utf-8"))
+
+            sync_habit = rsi_home / "skills" / "sync-refreshed-habit" / "SKILL.md"
+            sync_habit.parent.mkdir(parents=True, exist_ok=True)
+            sync_habit.write_text(
+                "---\nname: sync-refreshed-habit\ndescription: Added before sync.\n---\n\n# Synced\n",
+                encoding="utf-8",
+            )
+            code_sy, _, err_sy = run_cli(
+                ["--root", str(engine), "sync", "--agents", "auto", "--home", str(fake_home)]
+            )
+            self.assertEqual(code_sy, 0, msg=err_sy)
+            self.assertIn("sync-refreshed-habit", personal_catalog.read_text(encoding="utf-8"))
+
+            # Pointing --project at the engine repo itself must NOT misclassify official skills as project overrides
+            code_e, out_e, err_e = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "catalog",
+                    "--project",
+                    str(engine),
+                    "--home",
+                    str(fake_home),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code_e, 0, msg=err_e)
+            eng_proj_report = json.loads(out_e)
+            self.assertTrue(eng_proj_report["project"]["isEngineRepo"])
+            self.assertEqual(eng_proj_report["project"]["skills"], [])
+            eng_eff_map = {s["id"]: s for s in eng_proj_report["effectiveSkills"]}
+            self.assertEqual(eng_eff_map["jira-issue-delivery"]["scope"], "engine")
+            self.assertEqual(eng_eff_map["ask-agent-rsi"]["scope"], "engine")
+            self.assertEqual(eng_eff_map["openui-workbench"]["scope"], "personal")
 
 
 if __name__ == "__main__":

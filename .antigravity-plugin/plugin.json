@@ -19,6 +19,7 @@
     "agent-rsi"
   ],
   "suggestedPrompts": [
+    "询问 AgentRSI 用法，或盘点当前项目与个人可用技能并推荐协同工作流",
     "复盘近期本地经验候选，脱敏并建议沉淀去向",
     "针对当前多方案或跨页签重构生成受控 OpenUI 交互拍板沙盘",
     "按 jira-issue-delivery 流程核对单据并输出四要素研判"
