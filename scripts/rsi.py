@@ -408,7 +408,7 @@ def collect_skills(
         raw = read_text(skill_md)
         meta, _ = parse_frontmatter(raw)
         lines = len(raw.splitlines())
-        byte_size = len(skill_md.read_bytes())
+        byte_size = len(raw.encode("utf-8"))
         if lines > SKILL_HARD_LINE_LIMIT:
             health = "over"
         elif lines > SKILL_SOFT_LINE_LIMIT:
@@ -467,7 +467,7 @@ def collect_rules(
             continue
         raw = read_text(path)
         meta, _ = parse_frontmatter(raw)
-        byte_size = len(path.read_bytes())
+        byte_size = len(raw.encode("utf-8"))
         rel = f"rules/{path.name}"
         promoted_ids = [
             obs["id"] for obs in observations if obs.get("promoted_to") == rel
