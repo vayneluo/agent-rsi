@@ -1,4 +1,4 @@
-# Agent Toolbox（AgentRSI）仓库自举约定
+# AgentRSI 仓库自举约定
 
 本仓库是公开的个人 Agent 自进化工具箱，修改本仓库任何文件时遵循以下约束：
 

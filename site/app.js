@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const REPO_URL = 'https://github.com/vayneluo/agent-toolbox.git';
+  const REPO_URL = 'https://github.com/vayneluo/agent-rsi.git';
 
   const CLIENTS = [
     { id: 'antigravity', name: 'Antigravity', icon: 'antigravity-color', mono: false, targetArg: 'agy' },
@@ -110,17 +110,21 @@
   }
 
   function buildAgentPrompt(client) {
-    const targetHint =
-      client.targetArg && client.targetArg !== 'auto'
-        ? '（目标客户端：' + client.name + '，安装脚本可传 `--agents ' + client.targetArg + '`）'
-        : '（当前客户端：' + client.name + '，先运行默认自动探测挂载，再按 INSTALL.md 对照表补充接入当前客户端）';
+    const hasSpecificTarget = Boolean(client.targetArg && client.targetArg !== 'auto');
+    const agentsArg = hasSpecificTarget ? 'auto,' + client.targetArg : 'auto';
+    const targetHint = hasSpecificTarget
+      ? '（主用客户端：' + client.name + '，同时自动探测并连通本机其他已安装客户端实现全局共享）'
+      : '（当前客户端：' + client.name + '，自动探测并连通本机已安装客户端，并按 INSTALL.md 对照表补充接入当前客户端）';
+    const step2Detail = hasSpecificTarget
+      ? '初始化独立个人空间 ~/.agent-rsi，连通 ' + client.name + ' 并自动关联本机其他已安装的编码 Agent，让工作习惯与技能跨项目、跨客户端全局共享（保留我原有的个人配置不覆盖）。'
+      : '初始化独立个人空间 ~/.agent-rsi，自动探测并连通本机已安装的编码 Agent，再按 INSTALL.md 对照表为 ' + client.name + ' 补充接入，让工作习惯与技能跨项目、跨客户端全局共享（保留我原有的个人配置不覆盖）。';
 
     return [
       '请帮我在 ' + client.name + ' 中全自动安装并自检 AgentRSI' + targetHint + '：',
       '1. 将只读引擎仓库 ' + REPO_URL + ' 克隆到 ~/.agent-rsi/engine（若已存在则执行 git -C ~/.agent-rsi/engine pull --ff-only）。',
-      '2. 阅读 ~/.agent-rsi/engine/INSTALL.md，按步骤执行 `python ~/.agent-rsi/engine/scripts/rsi.py bootstrap` 初始化独立个人空间 ~/.agent-rsi 并完成客户端挂载（保留我原有的个人配置不覆盖）。',
+      '2. 阅读 ~/.agent-rsi/engine/INSTALL.md，执行 `python ~/.agent-rsi/engine/scripts/rsi.py bootstrap --agents ' + agentsArg + '` ' + step2Detail,
       '3. 运行 `python ~/.agent-rsi/engine/scripts/rsi.py selftest` 完成全部端到端冒烟自检；如遇旧链接冲突或环境问题请自行修复并重跑，直到显示 `SELFTEST PASS` 且只读引擎仓 `git status` 保持干净。',
-      '4. 验收通过后，按 INSTALL.md 中的模板向我输出简洁清爽的《安装验收报告》和首次使用指引。',
+      '4. 验收通过后，按 INSTALL.md 中的模板向我输出简洁清爽的《安装验收报告》和首次使用指引（并提示我日后升级只需说「帮我更新 AgentRSI」或运行 `python ~/.agent-rsi/engine/scripts/rsi.py update`）。',
     ].join('\n');
   }
 
@@ -128,24 +132,27 @@
     return (
       '请帮我在 ' +
       client.name +
-      ' 全自动安装并自检 AgentRSI，初始化独立个人空间 ~/.agent-rsi 并输出验收报告与首次上手说明…'
+      ' 全自动安装并自检 AgentRSI，初始化独立个人空间 ~/.agent-rsi，一次安装并连通本机全部已安装客户端全局共享…'
     );
   }
 
   function buildManualCli(client) {
-    const flag =
+    const agentsArg =
       client.targetArg && client.targetArg !== 'auto'
-        ? ' --agents ' + client.targetArg
-        : '';
+        ? 'auto,' + client.targetArg
+        : 'auto';
     return [
       '# 1. 克隆只读引擎目录（后续随时无冲突升级）',
       'git clone ' + REPO_URL + ' ~/.agent-rsi/engine',
       '',
-      '# 2. 初始化独立个人空间 ~/.agent-rsi 并挂载客户端（可先加 --dry-run 预览）',
-      'python ~/.agent-rsi/engine/scripts/rsi.py bootstrap' + flag,
+      '# 2. 初始化独立个人空间 ~/.agent-rsi，挂载当前客户端并自动连通本机其他已安装 Agent（可先加 --dry-run 预览）',
+      'python ~/.agent-rsi/engine/scripts/rsi.py bootstrap --agents ' + agentsArg,
       '',
       '# 3. 运行端到端冒烟自检（确认自检全部通过且引擎目录保持干净）',
       'python ~/.agent-rsi/engine/scripts/rsi.py selftest',
+      '',
+      '# 4. 日后一键无损更新引擎并同步全部客户端',
+      'python ~/.agent-rsi/engine/scripts/rsi.py update',
     ].join('\n');
   }
 

@@ -1,15 +1,15 @@
-# AgentRSI · Agent Toolbox 2.1
+# <img src="site/logo.svg" width="32" height="32" align="absmiddle" alt="AgentRSI" /> AgentRSI
 
 让你的编码 Agent 越用越懂你的工作方式。把日常协作中的纠偏、方案取舍、审查盲区与固定工作流，沉淀在本机独立的个人进化空间 `~/.agent-rsi/` 中，并自动同步给本机所有已接入的编码 Agent（Antigravity、Codex、Claude Code、Cursor 等）共享使用。
 
-官网与交互式安装台：[`https://vayneluo.github.io/agent-toolbox/`](https://vayneluo.github.io/agent-toolbox/)（源码位于 [`site/`](site/)，本地打开 `site/index.html` 同样可用）。
+官网与交互式安装台：[`https://vayneluo.github.io/agent-rsi/`](https://vayneluo.github.io/agent-rsi/)（源码位于 [`site/`](site/)，本地打开 `site/index.html` 同样可用）。
 
 ## 方式一（推荐）：一句指令交给你的 Agent 全自动安装与自检
 
 复制下面这段话直接发给你正在使用的任意编码 Agent，它会自动拉取只读引擎、初始化隔离的 `~/.agent-rsi/` 个人空间、完成客户端挂载与 6 项端到端冒烟自检，并向你输出验收报告与首次上手指引：
 
 ```text
-请帮我全自动安装并自检 AgentRSI：先将 https://github.com/vayneluo/agent-toolbox.git 克隆或更新到 ~/.agent-rsi/engine，阅读其中的 INSTALL.md 并按步骤完成隔离个人空间 ~/.agent-rsi 初始化、当前客户端接入以及 `selftest` 端到端自检（如遇环境问题请自行修复直至 6/6 通过且引擎仓保持干净），最后按模板给我输出《安装验收报告》和首次使用指引。
+请帮我全自动安装并自检 AgentRSI：先将 https://github.com/vayneluo/agent-rsi.git 克隆或更新到 ~/.agent-rsi/engine，阅读其中的 INSTALL.md 并按步骤完成隔离个人空间 ~/.agent-rsi 初始化、当前客户端接入以及 `selftest` 端到端自检（如遇环境问题请自行修复直至 6/6 通过且引擎仓保持干净），最后按模板给我输出《安装验收报告》和首次使用指引。
 ```
 
 完整 Agent 执行手册见 [`INSTALL.md`](INSTALL.md)。
@@ -26,7 +26,7 @@ AgentRSI v2.1 将「随官方升级的只读引擎」与「仅属于你的个人
 ## 方式二：命令行一键安装与自检
 
 ```sh
-git clone https://github.com/vayneluo/agent-toolbox.git ~/.agent-rsi/engine
+git clone https://github.com/vayneluo/agent-rsi.git ~/.agent-rsi/engine
 ```
 
 ```powershell
@@ -41,13 +41,16 @@ git clone https://github.com/vayneluo/agent-toolbox.git ~/.agent-rsi/engine
 ~/.agent-rsi/engine/scripts/install.sh
 ```
 
-也可以直接调用零第三方依赖的 Python 3.10+ CLI（支持 `--agents auto|all|agy,codex,claude,cursor` 与 `--rsi-home <dir>`）：
+也可以直接调用零第三方依赖的 Python 3.10+ CLI（支持 `--agents auto|auto,<target>|all|agy,codex,claude,cursor` 与 `--rsi-home <dir>`）：
 
 ```sh
 python ~/.agent-rsi/engine/scripts/rsi.py bootstrap --dry-run
 python ~/.agent-rsi/engine/scripts/rsi.py bootstrap
 python ~/.agent-rsi/engine/scripts/rsi.py selftest
 python ~/.agent-rsi/engine/scripts/rsi.py status
+
+# 日后一键无损升级只读引擎、清理已下线技能软链、全局同步全部客户端并跑 6/6 自检
+python ~/.agent-rsi/engine/scripts/rsi.py update
 ```
 
 ## 内置技能与核心能力
@@ -84,11 +87,14 @@ python ~/.agent-rsi/engine/scripts/rsi.py render-ui architecture-tradeoff.oui --
 
 # 修改 ~/.agent-rsi/rules/personal.md 或新增个人技能后，同步到所有已接入客户端
 python ~/.agent-rsi/engine/scripts/rsi.py sync --agents auto
+
+# 一键无损升级只读引擎、安全清理已下线技能软链并全局刷新全部已接入客户端
+python ~/.agent-rsi/engine/scripts/rsi.py update
 ```
 
 ## 维护者与上游贡献命令
 
-如需把 `~/.agent-rsi/` 中已确认脱敏的通用经验或个人技能主动贡献回公开的 `agent-toolbox` 引擎仓库，使用显式维护命令：
+如需把 `~/.agent-rsi/` 中已确认脱敏的通用经验或个人技能主动贡献回公开的 `agent-rsi` 引擎仓库，使用显式维护命令：
 
 ```sh
 # 将个人空间中已确认脱敏的 OBS-ID 或个人技能上游发布到引擎仓（强制防泄密校验 + 自动重渲染）

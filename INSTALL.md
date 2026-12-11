@@ -5,9 +5,9 @@
 ## Step 1 — 准备只读引擎目录并检查运行环境
 
 1. **确定引擎目录 `<engine>`**：
-   - 若用户已在本地 `agent-toolbox` 目录内或指定了引擎路径，直接将其作为 `<engine>`；
+   - 若用户已在本地 `agent-rsi` 目录内或指定了引擎路径，直接将其作为 `<engine>`；
    - 否则默认使用 `~/.agent-rsi/engine`：
-     - 若目录不存在：`git clone https://github.com/vayneluo/agent-toolbox.git ~/.agent-rsi/engine`
+     - 若目录不存在：`git clone https://github.com/vayneluo/agent-rsi.git ~/.agent-rsi/engine`
      - 若目录已存在：`git -C ~/.agent-rsi/engine pull --ff-only`
 2. **检查 Python 3.10+ 可用性**（记下可用命令 `<py>`）：
    - Windows 依次测试：`python --version`、`py -3 --version`、`python3 --version`；
@@ -21,8 +21,8 @@
    <py> <engine>/scripts/rsi.py bootstrap --dry-run
    ```
 2. **执行隔离空间初始化与客户端挂载**：
-   - 默认自动探测本机已安装客户端：` <py> <engine>/scripts/rsi.py bootstrap `
-   - 若用户明确指定客户端（`agy` / `codex` / `claude` / `cursor` / `all`），追加 `--agents <target>`。
+   - 默认自动探测本机已安装客户端：`<py> <engine>/scripts/rsi.py bootstrap`
+   - 若用户指定当前主用客户端（`agy` / `codex` / `claude` / `cursor`），推荐执行 `<py> <engine>/scripts/rsi.py bootstrap --agents auto,<target>`：在确保挂载当前客户端的同时，自动探测并连通本机其他已安装 Agent，实现一次安装、跨项目跨客户端全局共享（也可仅传 `--agents <target>` 或 `all`）。
    - **其他客户端补充装配**：若当前运行在 Windsurf、Cline、Gemini CLI、TraeWork、Kiro、Qoder、OpenCode、WorkBuddy、GitHub Copilot、Qwen Code 等客户端，在执行完 `bootstrap`（完成 `~/.agent-rsi` 与共享 `~/.agents/skills` 初始化）后，按客户端约定补充挂载：
 
 | 客户端类型 | 技能目录挂载 | 协作规则引用（保留用户原有规则） |
@@ -49,7 +49,7 @@
 
 ## 后续升级与日常边界说明
 
-- **一键升级引擎**：日后用户说「更新 AgentRSI」时，执行 `git -C <engine> pull --ff-only && <py> <engine>/scripts/rsi.py sync --agents auto && <py> <engine>/scripts/rsi.py selftest`，不会影响 `~/.agent-rsi/` 中的任何个人习惯、经验与专属技能。
+- **一键原子升级引擎**：日后用户说「更新 AgentRSI」时，执行单条原子命令 `<py> <engine>/scripts/rsi.py update`（自动完成只读引擎 `git pull --ff-only`、新版 CLI 自更新重载、多端规则与技能同步、安全清理已下线失效技能软链与 6/6 端到端自检），不会影响 `~/.agent-rsi/` 中的任何个人习惯、经验与专属技能，也绝不误删第三方技能。
 - **零仓库污染原则**：日常 `add`、`promote`、`dashboard`、`render-ui` 均自动写入 `~/.agent-rsi/`，绝不修改引擎仓或用户的业务代码仓库。
 
 ## Step 4 — 输出《AgentRSI 安装验收报告与首次使用指引》
@@ -68,5 +68,5 @@
 1. **平时照常对话**：开发过程中不会弹窗打断；任务结束若末尾出现一行经验留存提示，觉得值得记就回一句「沉淀 1」（自动存入 `~/.agent-rsi`），忙就忽略。
 2. **定期整理经验**：随时对我说「复盘经验」，集中查看近期积累的习惯并决定保留、提炼为技能或归档。
 3. **复杂方案先看交互沙盘**：遇到多套方案权衡或复杂页面改版时，对我说「出个交互沙盘」，点选确认边界后再开始写代码。
-4. **立即生效方式**：**新开一个对话窗口**，刚装好的协作规矩与技能即刻生效；以后想升级时直接对我说「更新 AgentRSI」即可。
+4. **立即生效方式**：**新开一个对话窗口**，刚装好的协作规矩与技能即刻生效；以后想升级时直接对我说「更新 AgentRSI」或运行 `<py> <engine>/scripts/rsi.py update` 即可。
 ```

@@ -4,8 +4,11 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="light" />
-  <title>Agent RSI · AgentToolbox — 让你的 Agent 越用越懂你的工作方式</title>
+  <title>AgentRSI — 让你的 Agent 越用越懂你的工作方式</title>
   <meta name="description" content="把日常协作中的纠偏、方案取舍与排障经验留存在本机独立空间 ~/.agent-rsi，自动同步给你的所有编码 Agent。一句指令装好，不污染代码仓库，敏感信息留在本机。" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
   <link rel="stylesheet" href="./site.css" />
   <script src="./theme.js"></script>
 </head>
@@ -14,15 +17,13 @@
 
   <header class="nav" id="topNav">
     <div class="wrap nav-in">
-      <a class="brand" href="#top" aria-label="AgentToolbox Agent RSI 首页">
+      <a class="brand" href="#top" aria-label="AgentRSI 首页">
         <span class="mark" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-            <path d="M 8 2.2 L 13.2 7.4 L 11.7 8.9 L 9.1 6.3 V 13.6 H 6.9 V 6.3 L 4.3 8.9 L 2.8 7.4 L 8 2.2 Z" fill="currentColor" />
-          </svg>
+          <img src="./logo.svg" alt="" width="28" height="28" />
         </span>
-        <span class="brand-name">AgentToolbox</span>
+        <span class="brand-name">AgentRSI</span>
         <span class="brand-rule" aria-hidden="true"></span>
-        <span class="brand-prod">AGENT RSI</span>
+        <span class="brand-prod">SELF-EVOLVING</span>
       </a>
 
       <nav class="nav-links" aria-label="主导航">
@@ -114,10 +115,10 @@
               <div class="term-preview">
                 <div class="tp-cmd">
                   <span class="cash" aria-hidden="true">›</span>
-                  <span class="txt" id="tpText">请帮我在 Antigravity 全自动安装并自检 AgentRSI，初始化独立个人空间 ~/.agent-rsi 并输出验收报告与首次上手说明…</span>
+                  <span class="txt" id="tpText">请帮我在 Antigravity 全自动安装并自检 AgentRSI，初始化独立个人空间 ~/.agent-rsi，一次安装并连通本机全部已安装客户端全局共享…</span>
                 </div>
                 <div class="tp-meta">
-                  <span>仓库 github.com/vayneluo/agent-toolbox</span>
+                  <span>仓库 github.com/vayneluo/agent-rsi</span>
                   <span class="sep">·</span>
                   <span class="tok">个人目录 ~/.agent-rsi（独立隔离）</span>
                   <button class="copy-mini" type="button" id="openModalMini">预览全文</button>
@@ -133,10 +134,10 @@
           </div>
 
           <div class="hint">
-            <div class="hint-item"><span class="n">01</span><span>把复制好的安装指令直接粘贴给你选中的 Agent，它会自动完成拉取、目录挂载与环境自检。</span></div>
+            <div class="hint-item"><span class="n">01</span><span>把复制好的安装指令直接粘贴给你选中的 Agent，它会自动完成拉取、连通本机全部已安装客户端并跑完环境自检。</span></div>
             <div class="hint-item"><span class="n">02</span><span>日常沉淀的个人习惯、经验与新增技能只保存在本机 <code>~/.agent-rsi</code>，不会修改开源引擎或你的业务代码仓。</span></div>
             <div class="hint-item"><span class="n">03</span><span>自检通过后，Agent 会向你输出《安装验收报告》和首次使用说明；新开一个对话即可正式生效。</span></div>
-            <div class="hint-item"><span class="n">04</span><span>后续想升级新功能时，对任意已接入的 Agent 说「帮我更新 AgentRSI」即可无损同步。</span></div>
+            <div class="hint-item"><span class="n">04</span><span>后续想升级新功能时，对任意已接入的 Agent 说「帮我更新 AgentRSI」或运行 <code>rsi.py update</code> 即可无损同步。</span></div>
           </div>
         </section>
       </div>
@@ -532,21 +533,18 @@
   <footer class="foot">
     <div class="wrap foot-in">
       <span class="mark" aria-hidden="true">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
-          <path d="M 8 2.2 L 13.2 7.4 L 11.7 8.9 L 9.1 6.3 V 13.6 H 6.9 V 6.3 L 4.3 8.9 L 2.8 7.4 L 8 2.2 Z" fill="currentColor" />
-        </svg>
+        <img src="./logo.svg" alt="" width="22" height="22" />
       </span>
-      <span class="brand-name">AgentToolbox</span>
-      <span class="brand-prod">AgentRSI</span>
+      <span class="brand-name">AgentRSI</span>
       <span aria-hidden="true">·</span>
-      <span>个人 Agent 持续进化工具箱（MIT 开源）</span>
+      <span>个人 Agent 持续进化系统（MIT 开源）</span>
 
       <div class="sp">
         <a href="#install">安装接入</a>
         <a href="#logic">运行逻辑</a>
         <a href="#preview">交互效果</a>
         <a href="#isolation">目录隔离</a>
-        <a href="https://github.com/vayneluo/agent-toolbox" target="_blank" rel="noreferrer noopener">GitHub</a>
+        <a href="https://github.com/vayneluo/agent-rsi" target="_blank" rel="noreferrer noopener">GitHub</a>
         <span class="foot-kbd">按 <kbd>D</kbd> 切换明暗</span>
       </div>
     </div>

@@ -9,6 +9,8 @@ import json
 import os
 import re
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -41,21 +43,67 @@ def run_cli(argv: list[str], env_override: dict[str, str] | None = None) -> tupl
     return code, stdout.getvalue(), stderr.getvalue()
 
 
-def clone_repo_subset(dest: Path) -> Path:
+def clone_repo_subset(dest: Path, include_scripts: bool = False) -> Path:
     """Create a hermetic copy of repo files needed by rsi.py without .git."""
-    for folder in ("rules", "learning", "skills", "templates", "site"):
+    folders = ("rules", "learning", "skills", "templates", "site") + (
+        ("scripts",) if include_scripts else ()
+    )
+    for folder in folders:
         src = REPO_ROOT / folder
         if src.exists():
             shutil.copytree(
                 src,
                 dest / folder,
-                ignore=shutil.ignore_patterns("*.local.*"),
+                ignore=shutil.ignore_patterns("*.local.*", "__pycache__", "*.pyc"),
             )
     for fname in ("AGENTS.md", "README.md", "INSTALL.md", ".gitignore"):
         src_file = REPO_ROOT / fname
         if src_file.exists():
             shutil.copy2(src_file, dest / fname)
     return dest
+
+
+def _rmtree_readonly(path: Path) -> None:
+    def _handle_err(func: object, p: str, _exc: object) -> None:
+        os.chmod(p, stat.S_IWRITE)
+        if callable(func):
+            func(p)
+
+    if path.exists():
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_handle_err)
+        else:
+            shutil.rmtree(path, onerror=_handle_err)
+
+
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(cwd),
+            "-c",
+            "user.name=AgentRSI Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(
+            f"git {' '.join(args)} failed (rc={proc.returncode}):\n"
+            f"stdout={proc.stdout}\nstderr={proc.stderr}"
+        )
+    return proc
 
 
 def snapshot_tree(root: Path) -> dict[str, str]:
@@ -520,6 +568,11 @@ class TestAgentRSI(unittest.TestCase):
             self.assertNotIn(term, index_html, msg=f"Forbidden jargon '{term}' in site/index.html")
             self.assertNotIn(term, app_js, msg=f"Forbidden jargon '{term}' in site/app.js")
 
+        # Prompt & CLI builders must default to multi-agent union + atomic update
+        self.assertIn("bootstrap --agents ", app_js)
+        self.assertIn("'auto,' + client.targetArg", app_js)
+        self.assertIn("scripts/rsi.py update", app_js)
+
         # OCR JS standard: no `var` declarations across site scripts
         for js_name in ("theme.js", "field.js", "app.js"):
             js_text = (site_dir / js_name).read_text(encoding="utf-8")
@@ -528,7 +581,7 @@ class TestAgentRSI(unittest.TestCase):
                 msg=f"Disallowed `var` declaration found in site/{js_name}",
             )
 
-        # All 5 plugin manifests must carry version 2.1.0
+        # All 5 plugin manifests must carry unified AgentRSI brand & version 2.1.0
         for manifest_rel in (
             "plugin.json",
             ".codex-plugin/plugin.json",
@@ -542,6 +595,37 @@ class TestAgentRSI(unittest.TestCase):
                 "2.1.0",
                 msg=f"{manifest_rel} expected version 2.1.0, got {manifest.get('version')}",
             )
+            self.assertEqual(
+                manifest.get("name"),
+                "agent-rsi",
+                msg=f"{manifest_rel} expected name 'agent-rsi', got {manifest.get('name')}",
+            )
+            self.assertEqual(
+                manifest.get("homepage"),
+                "https://vayneluo.github.io/agent-rsi/",
+                msg=f"{manifest_rel} homepage mismatch",
+            )
+            self.assertEqual(
+                manifest.get("repository"),
+                "https://github.com/vayneluo/agent-rsi",
+                msg=f"{manifest_rel} repository mismatch",
+            )
+            self.assertIn("agent-rsi", manifest.get("keywords", []), msg=manifest_rel)
+            if "displayName" in manifest:
+                self.assertEqual(manifest["displayName"], "AgentRSI", msg=manifest_rel)
+            if "interface" in manifest:
+                iface = manifest["interface"]
+                self.assertEqual(iface.get("displayName"), "AgentRSI", msg=manifest_rel)
+                self.assertEqual(
+                    iface.get("websiteURL"),
+                    "https://vayneluo.github.io/agent-rsi/",
+                    msg=manifest_rel,
+                )
+                self.assertEqual(
+                    iface.get("supportURL"),
+                    "https://github.com/vayneluo/agent-rsi/issues",
+                    msg=manifest_rel,
+                )
 
     def test_render_engine_consistency_and_idempotence(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -790,8 +874,8 @@ class TestAgentRSI(unittest.TestCase):
     def test_sync_hermetic_home_all_agents_and_split_brain(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
-            repo = clone_repo_subset(base / "canonical-toolbox")
-            stale_clone = clone_repo_subset(base / "stale-toolbox")
+            repo = clone_repo_subset(base / "canonical-engine")
+            stale_clone = clone_repo_subset(base / "stale-engine")
             fake_home = base / "home"
             fake_home.mkdir()
 
@@ -833,13 +917,13 @@ class TestAgentRSI(unittest.TestCase):
             )
             self.assertEqual(code, 0, msg=err)
 
-            agy_link = fake_home / ".gemini" / "config" / "plugins" / "agent-toolbox"
+            agy_link = fake_home / ".gemini" / "config" / "plugins" / "agent-rsi"
             self.assertTrue(rsi.is_link_or_junction(agy_link))
             self.assertTrue(rsi.same_resolved_path(agy_link, repo))
             merged_cfg = json.loads(agy_cfg.read_text(encoding="utf-8"))
             self.assertEqual(merged_cfg["theme"], "dark")
             self.assertTrue(merged_cfg["plugins"]["other-plugin"]["enabled"])
-            self.assertTrue(merged_cfg["plugins"]["agent-toolbox"]["enabled"])
+            self.assertTrue(merged_cfg["plugins"]["agent-rsi"]["enabled"])
 
             self.assertTrue(
                 rsi.same_resolved_path(
@@ -870,7 +954,7 @@ class TestAgentRSI(unittest.TestCase):
                 )
             )
 
-            cursor_link = fake_home / ".cursor" / "plugins" / "local" / "agent-toolbox"
+            cursor_link = fake_home / ".cursor" / "plugins" / "local" / "agent-rsi"
             self.assertTrue(rsi.same_resolved_path(cursor_link, repo))
 
             status = rsi.build_status_report(repo, fake_home)
@@ -1213,6 +1297,556 @@ class TestAgentRSI(unittest.TestCase):
         self.assertIn("$LASTEXITCODE -eq 0", install_ps1)
         self.assertIn("bootstrap", install_ps1)
         self.assertIn("selftest", install_ps1)
+
+    def test_auto_target_union_installs_selected_and_detected_agents_globally(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+
+            # Pre-seed .codex and .claude (detected), while .gemini/config does NOT exist yet
+            (fake_home / ".codex").mkdir(parents=True)
+            (fake_home / ".claude").mkdir(parents=True)
+            self.assertFalse((fake_home / ".gemini" / "config").exists())
+
+            # First verify sync --agents auto without config.json does NOT create rsi_home/config.json
+            code_pre, _, err_pre = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "sync",
+                    "--agents",
+                    "auto",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code_pre, 0, msg=err_pre)
+            self.assertFalse((rsi_home / "config.json").exists())
+
+            # Bootstrap with --agents auto,agy must install agy + detected codex & claude all at once
+            code_b, _, err_b = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "bootstrap",
+                    "--agents",
+                    "auto,agy",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code_b, 0, msg=err_b)
+
+            cfg = json.loads((rsi_home / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["agents"], ["agy", "codex", "claude"])
+
+            diag = rsi.diagnose_agents(engine, fake_home, rsi_home)
+            for ag in ("agy", "codex", "claude"):
+                self.assertEqual(diag[ag]["state"], "installed", msg=f"{ag}: {diag[ag]}")
+            self.assertEqual(diag["cursor"]["state"], "not_installed")
+
+            # Add a personal skill & rule, then run sync --agents auto -> all 3 stay updated
+            shared_skill = rsi_home / "skills" / "global-shared" / "SKILL.md"
+            shared_skill.parent.mkdir(parents=True, exist_ok=True)
+            shared_skill.write_text(
+                "---\nname: global-shared\ndescription: Globally shared skill.\n---\n\n# Shared\n",
+                encoding="utf-8",
+            )
+            personal_rule_line = "- 全局共享个人约定：跨客户端保持一致输出风格。"
+            (rsi_home / "rules" / "personal.md").write_text(
+                f"{personal_rule_line}\n", encoding="utf-8"
+            )
+
+            code_s, _, err_s = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "sync",
+                    "--agents",
+                    "auto",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code_s, 0, msg=err_s)
+
+            for link_path in (
+                fake_home / ".gemini" / "config" / "skills" / "global-shared",
+                fake_home / ".agents" / "skills" / "global-shared",
+                fake_home / ".claude" / "skills" / "global-shared",
+            ):
+                self.assertTrue(rsi.is_link_or_junction(link_path), msg=str(link_path))
+                self.assertTrue(
+                    rsi.same_resolved_path(link_path, rsi_home / "skills" / "global-shared"),
+                    msg=str(link_path),
+                )
+
+            for md_path in (
+                fake_home / ".gemini" / "config" / "GEMINI.md",
+                fake_home / ".codex" / "AGENTS.md",
+                fake_home / ".claude" / "CLAUDE.md",
+            ):
+                self.assertIn(personal_rule_line, md_path.read_text(encoding="utf-8"))
+
+            # Subsequent single-target bootstrap must merge into config.json rather than drop earlier clients
+            code_c, _, err_c = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "bootstrap",
+                    "--agents",
+                    "cursor",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code_c, 0, msg=err_c)
+            cfg_after = json.loads((rsi_home / "config.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg_after["agents"], ["agy", "codex", "claude", "cursor"])
+
+    def test_update_pulls_fast_forward_syncs_new_skills_and_prunes_retired_links_safely(self) -> None:
+        td = Path(tempfile.mkdtemp())
+        try:
+            upstream_bare = td / "upstream.git"
+            upstream_bare.mkdir()
+            _git(upstream_bare, "init", "--bare", "-b", "main")
+
+            author_repo = td / "author"
+            clone_repo_subset(author_repo, include_scripts=True)
+            # Add a temporary official skill that will later be retired upstream
+            legacy_official = author_repo / "skills" / "legacy-official" / "SKILL.md"
+            legacy_official.parent.mkdir(parents=True, exist_ok=True)
+            legacy_official.write_text(
+                "---\nname: legacy-official\ndescription: Official skill to be retired.\n---\n\n# Legacy\n",
+                encoding="utf-8",
+            )
+            rsi.render_engine_artifacts(author_repo)
+
+            _git(author_repo, "init", "-b", "main")
+            _git(author_repo, "add", ".")
+            _git(author_repo, "commit", "-m", "chore: initial engine snapshot")
+            _git(author_repo, "remote", "add", "origin", str(upstream_bare))
+            _git(author_repo, "push", "-u", "origin", "main")
+
+            fake_home = td / "home"
+            fake_home.mkdir()
+            (fake_home / ".gemini" / "config").mkdir(parents=True)
+            (fake_home / ".codex").mkdir(parents=True)
+            (fake_home / ".claude").mkdir(parents=True)
+
+            rsi_home = fake_home / ".agent-rsi"
+            engine = rsi_home / "engine"
+            _git(td, "clone", str(upstream_bare), str(engine))
+
+            # Plant an unrelated third-party skill symlink and a real directory that must NEVER be touched
+            third_party_src = td / "third-party-root" / "third-party-skill"
+            third_party_src.mkdir(parents=True)
+            (third_party_src / "SKILL.md").write_text(
+                "---\nname: third-party-skill\ndescription: External skill.\n---\n",
+                encoding="utf-8",
+            )
+            third_party_link = fake_home / ".agents" / "skills" / "third-party-skill"
+            rsi.create_dir_link(third_party_link, third_party_src)
+
+            real_manual_dir = fake_home / ".agents" / "skills" / "manual-user-dir"
+            real_manual_dir.mkdir(parents=True, exist_ok=True)
+            (real_manual_dir / "note.txt").write_text("keep me\n", encoding="utf-8")
+
+            # Plant a personal skill before bootstrap
+            temp_personal_dir = rsi_home / "skills" / "temp-personal"
+            temp_personal_dir.mkdir(parents=True, exist_ok=True)
+            (temp_personal_dir / "SKILL.md").write_text(
+                "---\nname: temp-personal\ndescription: Temporary personal skill.\n---\n\n# Temp\n",
+                encoding="utf-8",
+            )
+
+            code_b, _, err_b = run_cli(
+                ["--root", str(engine), "bootstrap", "--home", str(fake_home)]
+            )
+            self.assertEqual(code_b, 0, msg=err_b)
+
+            agents_skills = fake_home / ".agents" / "skills"
+            claude_skills = fake_home / ".claude" / "skills"
+            agy_skills = fake_home / ".gemini" / "config" / "skills"
+            self.assertTrue(rsi.is_link_or_junction(agents_skills / "legacy-official"))
+            self.assertTrue(rsi.is_link_or_junction(agents_skills / "temp-personal"))
+            self.assertTrue(rsi.is_link_or_junction(claude_skills / "temp-personal"))
+            self.assertTrue(rsi.is_link_or_junction(agy_skills / "temp-personal"))
+
+            # Upstream commit: add new official skill and retire legacy-official
+            new_official = author_repo / "skills" / "new-official" / "SKILL.md"
+            new_official.parent.mkdir(parents=True, exist_ok=True)
+            new_official.write_text(
+                "---\nname: new-official\ndescription: Newly released official skill.\n---\n\n# New\n",
+                encoding="utf-8",
+            )
+            shutil.rmtree(author_repo / "skills" / "legacy-official")
+            rsi.render_engine_artifacts(author_repo)
+            _git(author_repo, "add", "-A")
+            _git(author_repo, "commit", "-m", "feat: add new-official and retire legacy-official")
+            _git(author_repo, "push", "origin", "main")
+            expected_head = _git(author_repo, "rev-parse", "--short", "HEAD").stdout.strip()
+
+            # Delete personal skill -> leaves broken Windows junction / dangling symlink in client folders
+            shutil.rmtree(temp_personal_dir)
+            self.assertTrue(rsi.is_link_or_junction(agents_skills / "temp-personal"))
+            self.assertFalse((agents_skills / "temp-personal").exists())
+
+            # Dry-run update must preview prune without removing links or pulling
+            code_dry, out_dry, err_dry = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "update",
+                    "--home",
+                    str(fake_home),
+                    "--dry-run",
+                    "--json",
+                ]
+            )
+            self.assertEqual(code_dry, 0, msg=err_dry)
+            dry_report = json.loads(out_dry)
+            self.assertTrue(dry_report["ok"])
+            self.assertTrue(dry_report["dryRun"])
+            self.assertFalse(dry_report["git"]["pulled"])
+            self.assertTrue(
+                any("prune retired skill link" in a for a in dry_report["sync"]["actions"])
+            )
+            self.assertTrue(rsi.is_link_or_junction(agents_skills / "temp-personal"))
+
+            # Real atomic update
+            code_u, out_u, err_u = run_cli(
+                ["--root", str(engine), "update", "--home", str(fake_home), "--json"]
+            )
+            self.assertEqual(code_u, 0, msg=f"stderr={err_u}\nstdout={out_u}")
+            upd_report = json.loads(out_u)
+            self.assertTrue(upd_report["ok"], msg=upd_report)
+            self.assertTrue(upd_report["git"]["pulled"])
+            self.assertTrue(upd_report["git"]["changed"])
+            self.assertEqual(upd_report["git"]["afterHead"], expected_head)
+            self.assertNotEqual(upd_report["git"]["beforeHead"], expected_head)
+            self.assertTrue(upd_report["selftest"]["ok"], msg=upd_report["selftest"])
+            self.assertEqual(upd_report["selftest"]["passed"], 6)
+
+            # New official skill is linked
+            for dest_link in (
+                agents_skills / "new-official",
+                claude_skills / "new-official",
+            ):
+                self.assertTrue(rsi.is_link_or_junction(dest_link), msg=str(dest_link))
+                self.assertTrue(
+                    rsi.same_resolved_path(dest_link, engine / "skills" / "new-official"),
+                    msg=str(dest_link),
+                )
+
+            # Retired upstream skill & broken personal skill links were pruned cleanly
+            for pruned_path in (
+                agents_skills / "legacy-official",
+                claude_skills / "legacy-official",
+                agents_skills / "temp-personal",
+                claude_skills / "temp-personal",
+                agy_skills / "temp-personal",
+            ):
+                self.assertFalse(
+                    rsi.is_link_or_junction(pruned_path), msg=f"still linked: {pruned_path}"
+                )
+                self.assertFalse(pruned_path.exists(), msg=f"still exists: {pruned_path}")
+
+            # Unrelated third-party symlink & real user directory MUST remain completely untouched
+            self.assertTrue(rsi.is_link_or_junction(third_party_link))
+            self.assertTrue(rsi.same_resolved_path(third_party_link, third_party_src))
+            self.assertTrue((third_party_src / "SKILL.md").exists())
+            self.assertTrue((real_manual_dir / "note.txt").exists())
+
+            # Second upstream commit updating scripts/rsi.py triggers self-update re-exec
+            author_rsi = author_repo / "scripts" / "rsi.py"
+            author_rsi.write_text(
+                author_rsi.read_text(encoding="utf-8") + "\n# self-update reexec verification\n",
+                encoding="utf-8",
+            )
+            _git(author_repo, "add", "scripts/rsi.py")
+            _git(author_repo, "commit", "-m", "chore: bump cli for self-update test")
+            _git(author_repo, "push", "origin", "main")
+            expected_head_2 = _git(author_repo, "rev-parse", "--short", "HEAD").stdout.strip()
+
+            code_u2, out_u2, err_u2 = run_cli(
+                ["--root", str(engine), "update", "--home", str(fake_home), "--json"]
+            )
+            self.assertEqual(code_u2, 0, msg=f"stderr={err_u2}\nstdout={out_u2}")
+            upd_report_2 = json.loads(out_u2)
+            self.assertTrue(upd_report_2["ok"], msg=upd_report_2)
+            self.assertTrue(upd_report_2["git"]["pulled"])
+            self.assertTrue(upd_report_2["git"]["reexeced"])
+            self.assertEqual(upd_report_2["git"]["afterHead"], expected_head_2)
+            self.assertTrue(upd_report_2["selftest"]["ok"])
+
+            # Dirtying a tracked file in engine must cause update (without --skip-pull) to refuse cleanly
+            readme_path = engine / "README.md"
+            dirty_marker = "\n<!-- local dirty edit must stay intact -->\n"
+            readme_path.write_text(
+                readme_path.read_text(encoding="utf-8") + dirty_marker, encoding="utf-8"
+            )
+
+            code_dirty, out_dirty, _ = run_cli(
+                ["--root", str(engine), "update", "--home", str(fake_home), "--json"]
+            )
+            self.assertNotEqual(code_dirty, 0)
+            dirty_report = json.loads(out_dirty)
+            self.assertFalse(dirty_report["ok"])
+            self.assertTrue(dirty_report["git"]["dirty"])
+            self.assertIn("--skip-pull", dirty_report["error"])
+            # Local dirty change must NOT be lost
+            self.assertIn(dirty_marker, readme_path.read_text(encoding="utf-8"))
+
+            # With --skip-pull, update succeeds without touching git worktree (both JSON and human output)
+            code_skip, out_skip, err_skip = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "update",
+                    "--home",
+                    str(fake_home),
+                    "--skip-pull",
+                    "--json",
+                ]
+            )
+            self.assertEqual(code_skip, 0, msg=f"stderr={err_skip}\nstdout={out_skip}")
+            skip_report = json.loads(out_skip)
+            self.assertTrue(skip_report["ok"])
+            self.assertTrue(skip_report["git"]["skipped"])
+            self.assertIn(dirty_marker, readme_path.read_text(encoding="utf-8"))
+
+            code_txt, out_txt, err_txt = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "update",
+                    "--home",
+                    str(fake_home),
+                    "--skip-pull",
+                ]
+            )
+            self.assertEqual(code_txt, 0, msg=err_txt)
+            self.assertIn("=== AgentRSI Update ===", out_txt)
+            self.assertIn("UPDATE PASS (6/6)", out_txt)
+        finally:
+            _rmtree_readonly(td)
+
+    def test_sync_migrates_legacy_agent_toolbox_mounts_and_fences(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            old_engine = clone_repo_subset(base / "old-engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+
+            # Legacy AGY plugin link + config.json key + GEMINI.md legacy fence
+            legacy_agy_link = fake_home / ".gemini" / "config" / "plugins" / "agent-toolbox"
+            rsi.create_dir_link(legacy_agy_link, old_engine)
+            agy_cfg_path = fake_home / ".gemini" / "config" / "config.json"
+            agy_cfg_path.write_text(
+                json.dumps(
+                    {
+                        "theme": "dark",
+                        "plugins": {
+                            "agent-toolbox": {"enabled": True},
+                            "other-plugin": {"enabled": True},
+                        },
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            gemini_md = fake_home / ".gemini" / "config" / "GEMINI.md"
+            gemini_md.write_text(
+                "# Gemini User Header\n\n"
+                "<!-- agent-toolbox:begin -->\n"
+                "Old legacy Gemini rules.\n"
+                "<!-- agent-toolbox:end -->\n\n"
+                "# Gemini User Footer\n",
+                encoding="utf-8",
+            )
+
+            # Legacy Cursor plugin link
+            legacy_cursor_link = fake_home / ".cursor" / "plugins" / "local" / "agent-toolbox"
+            rsi.create_dir_link(legacy_cursor_link, old_engine)
+
+            # Legacy Codex & Claude fenced blocks with surrounding user rules
+            codex_md = fake_home / ".codex" / "AGENTS.md"
+            codex_md.parent.mkdir(parents=True, exist_ok=True)
+            codex_md.write_text(
+                "# Codex Top Rule\n\n"
+                "<!-- agent-toolbox:begin -->\n"
+                "Old legacy Codex rules.\n"
+                "<!-- agent-toolbox:end -->\n\n"
+                "## Codex Bottom Rule\n",
+                encoding="utf-8",
+            )
+            claude_md = fake_home / ".claude" / "CLAUDE.md"
+            claude_md.parent.mkdir(parents=True, exist_ok=True)
+            claude_md.write_text(
+                "# Claude Top Rule\n\n"
+                "<!-- agent-toolbox:begin -->\n"
+                "Old legacy Claude rules.\n"
+                "<!-- agent-toolbox:end -->\n\n"
+                "## Claude Bottom Rule\n",
+                encoding="utf-8",
+            )
+
+            # Before sync: legacy lingering links must be flagged as split_brain
+            diag_before = rsi.diagnose_agents(engine, fake_home, rsi_home)
+            self.assertEqual(diag_before["agy"]["state"], "split_brain")
+            self.assertEqual(diag_before["cursor"]["state"], "split_brain")
+            self.assertFalse(diag_before["codex"]["rulesSynced"])
+            self.assertFalse(diag_before["claude"]["rulesSynced"])
+
+            # Dry-run previews migration without mutating filesystem
+            code_dry, out_dry, err_dry = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "sync",
+                    "--agents",
+                    "all",
+                    "--home",
+                    str(fake_home),
+                    "--dry-run",
+                ]
+            )
+            self.assertEqual(code_dry, 0, msg=err_dry)
+            self.assertIn("migrate legacy plugin link", out_dry)
+            self.assertIn("migrate plugin config", out_dry)
+            self.assertTrue(rsi.is_link_or_junction(legacy_agy_link))
+            self.assertTrue(rsi.is_link_or_junction(legacy_cursor_link))
+            self.assertIn("<!-- agent-toolbox:begin -->", codex_md.read_text(encoding="utf-8"))
+            self.assertIn("<!-- agent-toolbox:begin -->", gemini_md.read_text(encoding="utf-8"))
+
+            # Real sync migrates all legacy links, config keys & fences cleanly
+            code_sync, _, err_sync = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "sync",
+                    "--agents",
+                    "all",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code_sync, 0, msg=err_sync)
+
+            # AGY plugin link & config migrated, old link removed without touching old_engine files
+            new_agy_link = fake_home / ".gemini" / "config" / "plugins" / "agent-rsi"
+            self.assertTrue(rsi.is_link_or_junction(new_agy_link))
+            self.assertTrue(rsi.same_resolved_path(new_agy_link, engine))
+            self.assertFalse(rsi.is_link_or_junction(legacy_agy_link))
+            self.assertFalse(legacy_agy_link.exists())
+            self.assertTrue((old_engine / "rules" / "AGENTS.md").exists())
+
+            cfg_after = json.loads(agy_cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(cfg_after["theme"], "dark")
+            self.assertTrue(cfg_after["plugins"]["other-plugin"]["enabled"])
+            self.assertTrue(cfg_after["plugins"]["agent-rsi"]["enabled"])
+            self.assertNotIn("agent-toolbox", cfg_after["plugins"])
+
+            # Cursor plugin link migrated & legacy link removed
+            new_cursor_link = fake_home / ".cursor" / "plugins" / "local" / "agent-rsi"
+            self.assertTrue(rsi.is_link_or_junction(new_cursor_link))
+            self.assertTrue(rsi.same_resolved_path(new_cursor_link, engine))
+            self.assertFalse(rsi.is_link_or_junction(legacy_cursor_link))
+            self.assertFalse(legacy_cursor_link.exists())
+
+            # Fenced rules upgraded cleanly in place while preserving surrounding user content
+            for md_path, top_marker, bottom_marker, old_text in (
+                (gemini_md, "# Gemini User Header", "# Gemini User Footer", "Old legacy Gemini rules."),
+                (codex_md, "# Codex Top Rule", "## Codex Bottom Rule", "Old legacy Codex rules."),
+                (claude_md, "# Claude Top Rule", "## Claude Bottom Rule", "Old legacy Claude rules."),
+            ):
+                content = md_path.read_text(encoding="utf-8")
+                self.assertIn(top_marker, content, msg=str(md_path))
+                self.assertIn(bottom_marker, content, msg=str(md_path))
+                self.assertNotIn(old_text, content, msg=str(md_path))
+                self.assertNotIn("<!-- agent-toolbox:begin -->", content, msg=str(md_path))
+                self.assertNotIn("<!-- agent-toolbox:end -->", content, msg=str(md_path))
+                self.assertIn("<!-- agent-rsi:begin -->", content, msg=str(md_path))
+                self.assertIn("<!-- agent-rsi:end -->", content, msg=str(md_path))
+
+            # All 4 clients now report clean installed state
+            diag_after = rsi.diagnose_agents(engine, fake_home, rsi_home)
+            for agent in ("agy", "codex", "claude", "cursor"):
+                self.assertEqual(
+                    diag_after[agent]["state"],
+                    "installed",
+                    msg=f"{agent}: {diag_after[agent]}",
+                )
+
+    def test_brand_logo_favicons_and_zero_legacy_brand_references(self) -> None:
+        site_dir = REPO_ROOT / "site"
+        png_sig = b"\x89PNG\r\n\x1a\n"
+
+        # SVG brand & favicon assets exist and contain clean vector mark
+        for svg_name in ("favicon.svg", "logo.svg"):
+            svg_path = site_dir / svg_name
+            self.assertTrue(svg_path.exists(), msg=f"Missing {svg_path}")
+            svg_text = svg_path.read_text(encoding="utf-8")
+            self.assertIn('viewBox="0 0 32 32"', svg_text)
+            self.assertIn("#0052CC", svg_text)
+            self.assertIn("#4F46E5", svg_text)
+
+        # PNG favicon assets exist with valid PNG signatures and exact IHDR dimensions
+        for png_name, expected_dim in (("favicon-32.png", 32), ("apple-touch-icon.png", 180)):
+            png_path = site_dir / png_name
+            self.assertTrue(png_path.exists(), msg=f"Missing {png_path}")
+            raw = png_path.read_bytes()
+            self.assertTrue(raw.startswith(png_sig), msg=f"Invalid PNG signature in {png_name}")
+            self.assertEqual(raw[12:16], b"IHDR", msg=f"Missing IHDR chunk in {png_name}")
+            width = int.from_bytes(raw[16:20], "big")
+            height = int.from_bytes(raw[20:24], "big")
+            self.assertEqual((width, height), (expected_dim, expected_dim), msg=png_name)
+
+        # index.html wires all favicon links and unified AgentRSI branding
+        index_html = (site_dir / "index.html").read_text(encoding="utf-8")
+        for href in ("./favicon.svg", "./favicon-32.png", "./apple-touch-icon.png", "./logo.svg"):
+            self.assertIn(href, index_html, msg=f"site/index.html missing {href}")
+        self.assertIn("<title>AgentRSI — ", index_html)
+        self.assertIn("https://github.com/vayneluo/agent-rsi", index_html)
+
+        # Zero remaining legacy brand names in any public file outside legacy-migration constants/tests
+        legacy_pattern = re.compile(
+            r"agent-toolbox|AgentToolbox|Agent Toolbox|Agent 百宝箱", re.IGNORECASE
+        )
+        allowed_rsi_prefixes = (
+            "LEGACY_PLUGIN_NAME =",
+            "LEGACY_FENCE_BEGIN =",
+            "LEGACY_FENCE_END =",
+        )
+        offenders: list[str] = []
+        for fpath in rsi.iter_public_text_files(REPO_ROOT):
+            rel = fpath.relative_to(REPO_ROOT).as_posix()
+            if rel == "tests/test_rsi.py":
+                continue
+            raw = fpath.read_bytes()
+            if b"\x00" in raw:
+                continue
+            text = raw.decode("utf-8")
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if legacy_pattern.search(line):
+                    if rel == "scripts/rsi.py" and line.strip().startswith(allowed_rsi_prefixes):
+                        continue
+                    offenders.append(f"{rel}:{lineno}: {line.strip()}")
+        self.assertEqual(
+            offenders,
+            [],
+            msg="Legacy brand strings found outside migration constants:\n" + "\n".join(offenders),
+        )
 
 
 if __name__ == "__main__":

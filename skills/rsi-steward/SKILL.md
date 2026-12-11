@@ -54,7 +54,7 @@ python <engine>/scripts/rsi.py promote OBS-YYYYMMDD-NN --status local_only
 python <engine>/scripts/rsi.py promote OBS-YYYYMMDD-NN --status archived
 ```
 
-2. **维护者显式上游贡献（可选）**：仅当要把通用脱敏经验或个人技能回馈到公开 `agent-toolbox` 引擎仓时执行：
+2. **维护者显式上游贡献（可选）**：仅当要把通用脱敏经验或个人技能回馈到公开 `agent-rsi` 引擎仓时执行：
 
 ```sh
 python scripts/rsi.py publish OBS-YYYYMMDD-NN --yes
@@ -66,3 +66,4 @@ python scripts/rsi.py render --engine && python scripts/rsi.py doctor
 1. **归档长尾噪音**：通过 `status` 找出超过 30 天且 `hit_count == 1` 的偶发观察，在复盘时建议 `archived`，防止记忆膨胀。
 2. **上下文瘦身**：当任意 `SKILL.md` 超过 120 行或规则接近预算上限时，提议将明细与模板拆入 `references/`，主文件只保留触发条件、核心步骤与硬门禁。
 3. **跨端同源与自检**：新增个人规则或技能后执行 `python <engine>/scripts/rsi.py sync --agents auto`；若怀疑挂载分叉或隔离异常，运行 `python <engine>/scripts/rsi.py selftest` 核验 6/6 全通过。
+4. **无损升级与多端刷新**：升级只读引擎、清理已下线技能软链并全局刷新全部已接入客户端时，运行 `python <engine>/scripts/rsi.py update`（原子执行 `git pull --ff-only`、多端同步与 6/6 自检，不触碰个人数据与第三方技能）。

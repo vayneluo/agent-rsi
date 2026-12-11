@@ -30,7 +30,7 @@ window.AGENT_RSI_DATA = {
     "promotedWithLineage": 12,
     "lineageRatio": 0.444,
     "skillCount": 3,
-    "ruleBytes": 4599,
+    "ruleBytes": 4595,
     "ruleByteLimit": 24000
   },
   "rules": [
@@ -38,7 +38,7 @@ window.AGENT_RSI_DATA = {
       "path": "rules/AGENTS.md",
       "description": "AgentRSI 跨 Agent 协作总规矩：澄清门禁、最小无损改动、Git 安全边界、低打扰 RSI 经验闭环与 90/10 受控 OpenUI 门禁。",
       "lines": 64,
-      "bytes": 4599,
+      "bytes": 4595,
       "byteLimit": 24000,
       "status": "ok",
       "promotedIds": [
@@ -56,8 +56,8 @@ window.AGENT_RSI_DATA = {
       "name": "rsi-steward",
       "path": "skills/rsi-steward/SKILL.md",
       "description": "负责 AgentRSI 双层经验账本的采样暂存、L1/L2/L3 分级确认复盘、脱敏晋升、四向分流、血缘记录与技能防腐化巡检。在用户调用 /learn、要求复盘经验、沉淀纠偏与盲区，或执行 doctor/status 健康体检时触发。",
-      "lines": 68,
-      "bytes": 4708,
+      "lines": 69,
+      "bytes": 4994,
       "softLimit": 120,
       "hardLimit": 150,
       "status": "ok",

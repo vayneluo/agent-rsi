@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AgentRSI (Agent Toolbox 2.1) cross-platform CLI.
+"""AgentRSI 2.1 cross-platform CLI.
 
 Stdlib-only Python 3.10+ tooling with physical isolation between the read-only
 engine repo and the user's personal evolution space (~/.agent-rsi/), covering
@@ -40,6 +40,7 @@ STATUS_LABELS: dict[str, str] = {
 
 VERSION = "2.1.0"
 RSI_HOME_ENV = "AGENT_RSI_HOME"
+CANONICAL_AGENTS: tuple[str, ...] = ("agy", "codex", "claude", "cursor")
 VALID_SIGNALS: tuple[str, ...] = ("correction", "decision", "blindspot", "ritual")
 RULE_BYTE_LIMIT = 24_000
 SKILL_SOFT_LINE_LIMIT = 120
@@ -56,8 +57,12 @@ CORE_OUI_TEMPLATES: tuple[str, ...] = (
     "rsi-batch-review.oui",
 )
 
-FENCE_BEGIN = "<!-- agent-toolbox:begin -->"
-FENCE_END = "<!-- agent-toolbox:end -->"
+PLUGIN_NAME = "agent-rsi"
+LEGACY_PLUGIN_NAME = "agent-toolbox"
+FENCE_BEGIN = "<!-- agent-rsi:begin -->"
+FENCE_END = "<!-- agent-rsi:end -->"
+LEGACY_FENCE_BEGIN = "<!-- agent-toolbox:begin -->"
+LEGACY_FENCE_END = "<!-- agent-toolbox:end -->"
 LEGACY_SECTION_HEADING = "## 工作习惯与经验沉淀"
 
 TICKET_ALLOWLIST: frozenset[str] = frozenset(
@@ -136,7 +141,7 @@ Thumbs.db
 
 RSI_HOME_README = """# AgentRSI 个人进化空间（`~/.agent-rsi/`）
 
-本目录与只读的 `agent-toolbox` 开源引擎彻底隔离，专门保存仅属于你的个人协作偏好、日常经验与专属技能，不会污染开源引擎仓库或任何业务代码仓。
+本目录与只读的 `agent-rsi` 开源引擎彻底隔离，专门保存仅属于你的个人协作偏好、日常经验与专属技能，不会污染开源引擎仓库或任何业务代码仓。
 
 ## 目录分工
 
@@ -409,10 +414,21 @@ def same_resolved_path(a: Path, b: Path) -> bool:
 
 def remove_link_only(link_path: Path) -> None:
     """Remove a symlink or Windows junction without touching target contents."""
-    if os.name == "nt" and link_path.is_dir() and not link_path.is_symlink():
-        os.rmdir(link_path)
-    else:
-        link_path.unlink()
+    if os.name == "nt":
+        is_dir_attr = False
+        try:
+            is_dir_attr = bool(
+                getattr(os.lstat(link_path), "st_file_attributes", 0) & 0x10
+            )
+        except OSError:
+            pass
+        if not link_path.is_symlink() or is_dir_attr:
+            try:
+                os.rmdir(link_path)
+                return
+            except NotADirectoryError:
+                pass
+    link_path.unlink()
 
 
 def create_dir_link(link_path: Path, target_path: Path) -> None:
@@ -708,7 +724,7 @@ def build_inbox_markdown(
         header = [
             "# 经验收件箱",
             "",
-            "本文件随 Agent 百宝箱公开。记录可复用、可公开的观察摘要。记录规则见[经验沉淀说明](README.md)。",
+            "本文件随 AgentRSI 公开。记录可复用、可公开的观察摘要。记录规则见[经验沉淀说明](README.md)。",
             "",
             "| 日期 | 类别 | 场景和依据 | 建议动作及适用范围 | 状态 |",
             "| --- | --- | --- | --- | --- |",
@@ -885,8 +901,16 @@ def ensure_rsi_home(
             cfg = {}
     cfg["version"] = VERSION
     cfg["engineRoot"] = str(engine_root.resolve())
+    existing_agents = [
+        str(a).strip().lower()
+        for a in (cfg.get("agents") if isinstance(cfg.get("agents"), list) else [])
+        if isinstance(a, str) and str(a).strip().lower() in CANONICAL_AGENTS
+    ]
     if agents is not None:
-        cfg["agents"] = list(agents)
+        incoming = {str(a).strip().lower() for a in agents}
+        cfg["agents"] = [
+            a for a in CANONICAL_AGENTS if a in existing_agents or a in incoming
+        ]
     elif "agents" not in cfg:
         cfg["agents"] = []
     cfg["updatedAt"] = (
@@ -1445,17 +1469,21 @@ def diagnose_agents(
         }
 
     # AGY
-    agy_plugin = home_dir / ".gemini" / "config" / "plugins" / "agent-toolbox"
+    agy_plugin = home_dir / ".gemini" / "config" / "plugins" / PLUGIN_NAME
+    legacy_agy_plugin = home_dir / ".gemini" / "config" / "plugins" / LEGACY_PLUGIN_NAME
     agy_cfg_path = home_dir / ".gemini" / "config" / "config.json"
     agy_enabled = False
+    agy_legacy_cfg = False
     if agy_cfg_path.exists():
         try:
             cfg = json.loads(read_text(agy_cfg_path))
-            agy_enabled = bool(
-                isinstance(cfg.get("plugins"), dict)
-                and isinstance(cfg["plugins"].get("agent-toolbox"), dict)
-                and cfg["plugins"]["agent-toolbox"].get("enabled")
-            )
+            plugins_cfg = cfg.get("plugins")
+            if isinstance(plugins_cfg, dict):
+                agy_enabled = bool(
+                    isinstance(plugins_cfg.get(PLUGIN_NAME), dict)
+                    and plugins_cfg[PLUGIN_NAME].get("enabled")
+                )
+                agy_legacy_cfg = LEGACY_PLUGIN_NAME in plugins_cfg
         except (ValueError, OSError):
             agy_enabled = False
     agy_linked = is_link_or_junction(agy_plugin) and same_resolved_path(
@@ -1469,28 +1497,46 @@ def diagnose_agents(
     if is_link_or_junction(agy_plugin) and not agy_linked:
         agy_split.append(
             {
-                "skill": "plugin:agent-toolbox",
+                "skill": f"plugin:{PLUGIN_NAME}",
                 "link": str(agy_plugin),
                 "pointsTo": str(resolve_link_target(agy_plugin) or "broken"),
             }
         )
+    if is_link_or_junction(legacy_agy_plugin):
+        agy_split.append(
+            {
+                "skill": f"plugin:{LEGACY_PLUGIN_NAME}",
+                "link": str(legacy_agy_plugin),
+                "pointsTo": str(resolve_link_target(legacy_agy_plugin) or "broken"),
+            }
+        )
     agy_gemini_md = home_dir / ".gemini" / "config" / "GEMINI.md"
+    agy_gemini_text = read_text(agy_gemini_md) if agy_gemini_md.exists() else ""
     agy_rules_synced = (
-        agy_gemini_md.exists()
-        and FENCE_BEGIN in read_text(agy_gemini_md)
-        and FENCE_END in read_text(agy_gemini_md)
+        FENCE_BEGIN in agy_gemini_text and FENCE_END in agy_gemini_text
+    )
+    agy_has_legacy_fence = (
+        LEGACY_FENCE_BEGIN in agy_gemini_text and LEGACY_FENCE_END in agy_gemini_text
     )
     if agy_split:
         agy_state = "split_brain"
     elif (
         agy_linked
         and agy_enabled
+        and not agy_legacy_cfg
+        and not agy_has_legacy_fence
         and not agy_personal_check["missing"]
         and not agy_personal_check["nonLinkConflicts"]
         and (not has_personal_rules or agy_rules_synced)
     ):
         agy_state = "installed"
-    elif agy_linked or agy_enabled or agy_personal_check["linked"]:
+    elif (
+        agy_linked
+        or agy_enabled
+        or agy_legacy_cfg
+        or agy_has_legacy_fence
+        or agy_personal_check["linked"]
+    ):
         agy_state = "partial"
     else:
         agy_state = "not_installed"
@@ -1537,7 +1583,10 @@ def diagnose_agents(
         claude_state = "not_installed"
 
     # Cursor
-    cursor_plugin = home_dir / ".cursor" / "plugins" / "local" / "agent-toolbox"
+    cursor_plugin = home_dir / ".cursor" / "plugins" / "local" / PLUGIN_NAME
+    legacy_cursor_plugin = (
+        home_dir / ".cursor" / "plugins" / "local" / LEGACY_PLUGIN_NAME
+    )
     cursor_linked = is_link_or_junction(cursor_plugin) and same_resolved_path(
         cursor_plugin, engine_root
     )
@@ -1548,9 +1597,17 @@ def diagnose_agents(
     if is_link_or_junction(cursor_plugin) and not cursor_linked:
         cursor_split.append(
             {
-                "skill": "plugin:agent-toolbox",
+                "skill": f"plugin:{PLUGIN_NAME}",
                 "link": str(cursor_plugin),
                 "pointsTo": str(resolve_link_target(cursor_plugin) or "broken"),
+            }
+        )
+    if is_link_or_junction(legacy_cursor_plugin):
+        cursor_split.append(
+            {
+                "skill": f"plugin:{LEGACY_PLUGIN_NAME}",
+                "link": str(legacy_cursor_plugin),
+                "pointsTo": str(resolve_link_target(legacy_cursor_plugin) or "broken"),
             }
         )
     if cursor_split:
@@ -1786,6 +1843,8 @@ def iter_public_text_files(repo_root: Path) -> list[Path]:
         dirs[:] = [d for d in sorted(dirs) if d not in SKIP_DIRS]
         root_path = Path(root)
         for fname in sorted(filenames):
+            if fname == ".git":
+                continue
             fpath = root_path / fname
             if is_local_private_file(fpath):
                 continue
@@ -1987,6 +2046,14 @@ def merge_fenced_markdown(existing: str, block: str) -> str:
         updated = pattern.sub(lambda _: block_clean, existing, count=1)
         return updated.rstrip() + "\n"
 
+    if LEGACY_FENCE_BEGIN in existing and LEGACY_FENCE_END in existing:
+        pattern = re.compile(
+            re.escape(LEGACY_FENCE_BEGIN) + r".*?" + re.escape(LEGACY_FENCE_END),
+            re.DOTALL,
+        )
+        updated = pattern.sub(lambda _: block_clean, existing, count=1)
+        return updated.rstrip() + "\n"
+
     lines = existing.splitlines()
     legacy_line_idx = None
     in_code_fence = False
@@ -2092,6 +2159,44 @@ def detect_installed_agents(home_dir: Path) -> list[str]:
     return detected
 
 
+def prune_stale_skill_links(
+    skill_dirs: list[Path],
+    merged_skills: dict[str, Path],
+    canonical_root: Path,
+    effective_rsi_home: Path,
+    dry_run: bool,
+    actions: list[str],
+) -> None:
+    """Prune retired skill links pointing into engine/skills or rsi_home/skills only."""
+    engine_skills_root = canonical_root / "skills"
+    personal_skills_root = effective_rsi_home / "skills"
+    seen_dirs: set[Path] = set()
+    for sdir in skill_dirs:
+        if not sdir.is_dir():
+            continue
+        norm_dir = norm_resolved_path(sdir)
+        if norm_dir in seen_dirs:
+            continue
+        seen_dirs.add(norm_dir)
+        for name in sorted(os.listdir(sdir)):
+            if name in merged_skills:
+                continue
+            entry = sdir / name
+            if not is_link_or_junction(entry):
+                continue
+            target = resolve_link_target(entry)
+            if target is None:
+                continue
+            if is_same_or_subpath(target, engine_skills_root) or is_same_or_subpath(
+                target, personal_skills_root
+            ):
+                actions.append(
+                    f"{'[dry-run] ' if dry_run else ''}prune retired skill link: {entry} -> {target}"
+                )
+                if not dry_run:
+                    remove_link_only(entry)
+
+
 def run_sync(
     engine_root: Path,
     home_dir: Path,
@@ -2123,8 +2228,17 @@ def run_sync(
     selected = ["agy", "codex", "claude", "cursor"] if explicit_all else list(agents)
 
     if "agy" in selected:
-        agy_plugin = home_dir / ".gemini" / "config" / "plugins" / "agent-toolbox"
+        agy_plugins_dir = home_dir / ".gemini" / "config" / "plugins"
+        agy_plugin = agy_plugins_dir / PLUGIN_NAME
+        legacy_agy_plugin = agy_plugins_dir / LEGACY_PLUGIN_NAME
         sync_dir_link(agy_plugin, canonical_root, dry_run, actions, warnings)
+        if is_link_or_junction(legacy_agy_plugin):
+            actions.append(
+                f"{'[dry-run] ' if dry_run else ''}migrate legacy plugin link: "
+                f"remove {legacy_agy_plugin}"
+            )
+            if not dry_run:
+                remove_link_only(legacy_agy_plugin)
 
         cfg_path = home_dir / ".gemini" / "config" / "config.json"
         cfg: dict[str, Any] = {}
@@ -2141,15 +2255,19 @@ def run_sync(
             if not isinstance(plugins_map, dict):
                 plugins_map = {}
             before = json.dumps(cfg, sort_keys=True)
-            plugins_map["agent-toolbox"] = {"enabled": True}
+            plugins_map[PLUGIN_NAME] = {"enabled": True}
+            removed_legacy_cfg = plugins_map.pop(LEGACY_PLUGIN_NAME, None) is not None
             cfg["plugins"] = plugins_map
             after = json.dumps(cfg, sort_keys=True)
             if before == after and cfg_path.exists():
                 actions.append(f"ok config: {cfg_path}")
             else:
-                actions.append(
-                    f"{'[dry-run] ' if dry_run else ''}enable plugin in {cfg_path}"
+                cfg_action = (
+                    f"migrate plugin config ({LEGACY_PLUGIN_NAME} -> {PLUGIN_NAME}) in {cfg_path}"
+                    if removed_legacy_cfg
+                    else f"enable plugin in {cfg_path}"
                 )
+                actions.append(f"{'[dry-run] ' if dry_run else ''}{cfg_action}")
                 if not dry_run:
                     write_text(
                         cfg_path,
@@ -2162,8 +2280,9 @@ def run_sync(
             sync_dir_link(agy_skills_dir / sname, sdir, dry_run, actions, warnings)
 
         gemini_md_path = home_dir / ".gemini" / "config" / "GEMINI.md"
+        gemini_text = read_text(gemini_md_path) if gemini_md_path.exists() else ""
         if has_personal_rules or (
-            gemini_md_path.exists() and FENCE_BEGIN in read_text(gemini_md_path)
+            FENCE_BEGIN in gemini_text or LEGACY_FENCE_BEGIN in gemini_text
         ):
             sync_markdown_file(
                 gemini_md_path,
@@ -2211,8 +2330,17 @@ def run_sync(
     if "cursor" in selected:
         cursor_root = home_dir / ".cursor"
         if cursor_root.exists() or not explicit_all:
-            cursor_plugin = cursor_root / "plugins" / "local" / "agent-toolbox"
+            cursor_plugins_dir = cursor_root / "plugins" / "local"
+            cursor_plugin = cursor_plugins_dir / PLUGIN_NAME
+            legacy_cursor_plugin = cursor_plugins_dir / LEGACY_PLUGIN_NAME
             sync_dir_link(cursor_plugin, canonical_root, dry_run, actions, warnings)
+            if is_link_or_junction(legacy_cursor_plugin):
+                actions.append(
+                    f"{'[dry-run] ' if dry_run else ''}migrate legacy plugin link: "
+                    f"remove {legacy_cursor_plugin}"
+                )
+                if not dry_run:
+                    remove_link_only(legacy_cursor_plugin)
             cursor_skills_dir = cursor_root / "skills"
             for sname, sdir in personal_skills.items():
                 sync_dir_link(
@@ -2232,6 +2360,30 @@ def run_sync(
                 "skip cursor: ~/.cursor not detected (pass --agents cursor to force)"
             )
 
+    prune_dirs: list[Path] = []
+    if "agy" in selected:
+        prune_dirs.extend(
+            [
+                home_dir / ".gemini" / "config" / "skills",
+                home_dir / ".agents" / "skills",
+            ]
+        )
+    if "codex" in selected:
+        prune_dirs.append(home_dir / ".agents" / "skills")
+    if "claude" in selected:
+        prune_dirs.append(home_dir / ".claude" / "skills")
+    if "cursor" in selected and ((home_dir / ".cursor").exists() or not explicit_all):
+        prune_dirs.append(home_dir / ".cursor" / "skills")
+
+    prune_stale_skill_links(
+        prune_dirs,
+        merged_skills,
+        canonical_root,
+        effective_rsi_home,
+        dry_run,
+        actions,
+    )
+
     return {
         "dryRun": dry_run,
         "home": str(home_dir),
@@ -2242,32 +2394,92 @@ def run_sync(
     }
 
 
+def _read_configured_agents(rsi_home: Path | None) -> list[str]:
+    if rsi_home is None:
+        return []
+    cfg_path = rsi_home / "config.json"
+    if not cfg_path.exists():
+        return []
+    try:
+        loaded = json.loads(read_text(cfg_path))
+    except (ValueError, OSError):
+        return []
+    if not isinstance(loaded, dict):
+        return []
+    raw_agents = loaded.get("agents")
+    if not isinstance(raw_agents, list):
+        return []
+    valid = {str(a).strip().lower() for a in raw_agents if isinstance(a, str)}
+    return [a for a in CANONICAL_AGENTS if a in valid]
+
+
+def _merge_config_agents(rsi_home: Path, resolved_agents: list[str]) -> bool:
+    """Merge resolved_agents into existing rsi_home/config.json without creating it."""
+    cfg_path = rsi_home / "config.json"
+    if not cfg_path.exists():
+        return False
+    try:
+        loaded = json.loads(read_text(cfg_path))
+    except (ValueError, OSError):
+        return False
+    if not isinstance(loaded, dict):
+        return False
+    existing_agents = _read_configured_agents(rsi_home)
+    incoming = {str(a).strip().lower() for a in resolved_agents}
+    merged = [a for a in CANONICAL_AGENTS if a in existing_agents or a in incoming]
+    if loaded.get("agents") == merged:
+        return False
+    loaded["agents"] = merged
+    loaded["updatedAt"] = (
+        dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+    )
+    write_text(cfg_path, json.dumps(loaded, ensure_ascii=False, indent=2) + "\n")
+    return True
+
+
 def _parse_agent_targets(
-    raw_spec: str, home_dir: Path, allow_auto: bool = True
+    raw_spec: str,
+    home_dir: Path,
+    allow_auto: bool = True,
+    rsi_home: Path | None = None,
 ) -> tuple[list[str], list[str], str | None]:
     """Parse --agents spec. Returns (sync_arg_agents, resolved_config_agents, note_or_error_is_none)."""
     tokens = [a.strip().lower() for a in raw_spec.split(",") if a.strip()]
-    valid = {"all", "agy", "codex", "claude", "cursor"}
+    valid = {"all", *CANONICAL_AGENTS}
     if allow_auto:
         valid.add("auto")
     invalid = [a for a in tokens if a not in valid]
     if not tokens or invalid:
         return [], [], f"unsupported agent(s): {', '.join(invalid or [raw_spec])}"
-    if tokens == ["auto"] or "auto" in tokens:
+    if "all" in tokens:
+        configured = _read_configured_agents(rsi_home)
+        resolved = ["agy", "codex", "claude"]
+        if (
+            (home_dir / ".cursor").exists()
+            or "cursor" in tokens
+            or "cursor" in configured
+        ):
+            resolved.append("cursor")
+        if "cursor" in tokens or "cursor" in configured:
+            return resolved, resolved, None
+        return ["all"], resolved, None
+    if "auto" in tokens:
+        explicit = [t for t in tokens if t != "auto"]
         detected = detect_installed_agents(home_dir)
-        if detected:
-            return detected, detected, None
+        configured = _read_configured_agents(rsi_home)
+        combined = [
+            a
+            for a in CANONICAL_AGENTS
+            if a in explicit or a in detected or a in configured
+        ]
+        if combined:
+            return combined, combined, None
         fallback = ["codex", "claude"]
         return (
             fallback,
             fallback,
             "未检测到已有客户端配置目录，已按默认基线装配 codex, claude（可随时通过 --agents 追加 agy/cursor）。",
         )
-    if "all" in tokens:
-        resolved = ["agy", "codex", "claude"]
-        if (home_dir / ".cursor").exists():
-            resolved.append("cursor")
-        return ["all"], resolved, None
     deduped = list(dict.fromkeys(tokens))
     return deduped, deduped, None
 
@@ -2280,13 +2492,16 @@ def cmd_sync(
         print(f"Error: {err_msg}", file=sys.stderr)
         return 2
     home_dir = resolve_home_dir(args)
-    sync_agents, _, note_or_err = _parse_agent_targets(
-        args.agents, home_dir, allow_auto=True
+    sync_agents, resolved_agents, note_or_err = _parse_agent_targets(
+        args.agents, home_dir, allow_auto=True, rsi_home=rsi_home
     )
     if not sync_agents:
         print(f"Error: {note_or_err}", file=sys.stderr)
         return 2
     res = run_sync(engine_root, home_dir, sync_agents, args.dry_run, rsi_home=rsi_home)
+    if (rsi_home / "config.json").exists() and not args.dry_run:
+        if _merge_config_agents(rsi_home, resolved_agents):
+            res["actions"].append(f"update config agents: {rsi_home / 'config.json'}")
     print(f"=== AgentRSI Sync {'(DRY-RUN) ' if res['dryRun'] else ''}===")
     if note_or_err:
         print(f"  [NOTE] {note_or_err}")
@@ -2312,7 +2527,7 @@ def cmd_bootstrap(
 
     home_dir = resolve_home_dir(args)
     sync_agents, resolved_agents, note_or_err = _parse_agent_targets(
-        args.agents, home_dir, allow_auto=True
+        args.agents, home_dir, allow_auto=True, rsi_home=rsi_home
     )
     if not sync_agents:
         print(f"Error: {note_or_err}", file=sys.stderr)
@@ -2381,7 +2596,7 @@ def run_selftest(
                 "name": "engine_integrity",
                 "ok": False,
                 "detail": "；".join(reasons),
-                "remediation": "请确认引擎仓库完整克隆自 vayneluo/agent-toolbox 且个人目录位于引擎目录之外（如 ~/.agent-rsi）。",
+                "remediation": "请确认引擎仓库完整克隆自 vayneluo/agent-rsi 且个人目录位于引擎目录之外（如 ~/.agent-rsi）。",
             }
         )
     else:
@@ -2650,15 +2865,7 @@ def run_selftest(
         for sp in splits or []:
             all_splits.append(f"{ag_name}:{sp.get('skill', '?')}->{sp.get('pointsTo', '?')}")
 
-    configured_agents: list[str] = []
-    cfg_path = rsi_home / "config.json"
-    if cfg_path.exists():
-        try:
-            loaded_cfg = json.loads(read_text(cfg_path))
-            if isinstance(loaded_cfg, dict) and isinstance(loaded_cfg.get("agents"), list):
-                configured_agents = [str(a) for a in loaded_cfg["agents"]]
-        except ValueError:
-            configured_agents = []
+    configured_agents = _read_configured_agents(rsi_home)
 
     installed_agents = [
         ag for ag, info in diag.items() if info.get("state") == "installed"
@@ -2776,6 +2983,297 @@ def cmd_selftest(
         return 0
     print(f"SELFTEST FAIL ({report['passed']}/{report['total']})")
     return 1
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: update (Atomic Git FF + Re-exec + Sync + Prune + Selftest)
+# ---------------------------------------------------------------------------
+
+
+def _run_git(engine_root: Path, git_args: list[str]) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(engine_root), *git_args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except OSError as exc:
+        return 127, "", str(exc)
+
+
+def cmd_update(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    err_msg = validate_rsi_home(engine_root, rsi_home)
+    if err_msg:
+        print(f"Error: {err_msg}", file=sys.stderr)
+        return 2
+
+    home_dir = resolve_home_dir(args)
+    sync_agents, resolved_agents, note_or_err = _parse_agent_targets(
+        args.agents, home_dir, allow_auto=True, rsi_home=rsi_home
+    )
+    if not sync_agents:
+        print(f"Error: {note_or_err}", file=sys.stderr)
+        return 2
+
+    git_info: dict[str, Any] = {
+        "isGitRepo": False,
+        "skipped": False,
+        "pulled": False,
+        "dirty": False,
+        "beforeHead": None,
+        "afterHead": None,
+        "changed": False,
+        "reexeced": False,
+        "note": None,
+        "warnings": [],
+        "output": "",
+    }
+
+    def _emit_error(message: str) -> int:
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "dryRun": bool(args.dry_run),
+                        "engineRoot": str(engine_root.resolve()),
+                        "rsiHome": str(rsi_home.resolve()),
+                        "home": str(home_dir),
+                        "agents": resolved_agents,
+                        "error": message,
+                        "git": git_info,
+                        "initActions": [],
+                        "sync": None,
+                        "selftest": None,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        else:
+            print(f"Error: {message}", file=sys.stderr)
+        return 1
+
+    if args.skip_pull:
+        git_info["isGitRepo"] = (engine_root / ".git").exists()
+        git_info["skipped"] = True
+        git_info["note"] = "skip git pull: --skip-pull specified"
+    elif (engine_root / ".git").exists():
+        git_info["isGitRepo"] = True
+        rc_st, out_st, err_st = _run_git(engine_root, ["status", "--porcelain"])
+        if rc_st != 0:
+            return _emit_error(
+                f"git status failed in {engine_root}: {(err_st or out_st).strip()}"
+            )
+        if out_st.strip():
+            git_info["dirty"] = True
+            if args.dry_run:
+                git_info["skipped"] = True
+                git_info["warnings"].append(
+                    f"只读引擎目录 ({engine_root}) 存在未提交的本地修改，非 dry-run 执行 update（不带 --skip-pull）时将拒绝拉取。"
+                )
+                git_info["note"] = (
+                    f"[dry-run] dirty engine worktree detected in {engine_root}; would refuse pull"
+                )
+            else:
+                git_info["note"] = "refused git pull: engine worktree is dirty"
+                return _emit_error(
+                    f"只读引擎目录 ({engine_root}) 存在未提交的本地修改，已拒绝执行 git pull --ff-only。"
+                    f"请先运行 `git -C \"{engine_root}\" status` 检查，或传入 `--skip-pull` 跳过拉取仅同步当前引擎。"
+                )
+        else:
+            rc_rem, out_rem, err_rem = _run_git(engine_root, ["remote"])
+            if rc_rem != 0:
+                return _emit_error(
+                    f"git remote failed in {engine_root}: {(err_rem or out_rem).strip()}"
+                )
+            remotes = [line.strip() for line in out_rem.splitlines() if line.strip()]
+            if remotes:
+                rc_h1, out_h1, _ = _run_git(
+                    engine_root, ["rev-parse", "--short", "HEAD"]
+                )
+                before_head = (
+                    out_h1.strip() if rc_h1 == 0 and out_h1.strip() else None
+                )
+                git_info["beforeHead"] = before_head
+                rsi_script_path = engine_root / "scripts" / "rsi.py"
+                rsi_script_before = (
+                    rsi_script_path.read_bytes() if rsi_script_path.exists() else None
+                )
+                if args.dry_run:
+                    git_info["note"] = f"[dry-run] git -C {engine_root} pull --ff-only"
+                else:
+                    rc_pull, out_pull, err_pull = _run_git(
+                        engine_root, ["pull", "--ff-only"]
+                    )
+                    pull_output = "\n".join(
+                        part.strip() for part in (out_pull, err_pull) if part.strip()
+                    )
+                    git_info["output"] = pull_output
+                    if rc_pull != 0:
+                        return _emit_error(
+                            f"git pull --ff-only failed in {engine_root}: "
+                            f"{pull_output or f'exit {rc_pull}'}"
+                        )
+                    rc_h2, out_h2, _ = _run_git(
+                        engine_root, ["rev-parse", "--short", "HEAD"]
+                    )
+                    after_head = (
+                        out_h2.strip() if rc_h2 == 0 and out_h2.strip() else None
+                    )
+                    git_info["pulled"] = True
+                    git_info["afterHead"] = after_head
+                    git_info["changed"] = bool(
+                        before_head and after_head and before_head != after_head
+                    )
+                    if git_info["changed"]:
+                        git_info["note"] = (
+                            f"fast-forwarded engine: {before_head} -> {after_head}"
+                        )
+                    else:
+                        git_info["note"] = (
+                            f"engine already up to date ({after_head or before_head or 'HEAD'})"
+                        )
+
+                    rsi_script_after = (
+                        rsi_script_path.read_bytes()
+                        if rsi_script_path.exists()
+                        else None
+                    )
+                    if (
+                        rsi_script_after is not None
+                        and rsi_script_after != rsi_script_before
+                    ):
+                        reexec_cmd = [
+                            sys.executable,
+                            str(rsi_script_path),
+                            "--root",
+                            str(engine_root),
+                            "--rsi-home",
+                            str(rsi_home),
+                            "update",
+                            "--skip-pull",
+                            "--agents",
+                            args.agents,
+                        ]
+                        if args.home:
+                            reexec_cmd.extend(["--home", args.home])
+                        if args.json:
+                            reexec_cmd.append("--json")
+                        proc = subprocess.run(
+                            reexec_cmd,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            check=False,
+                        )
+                        if args.json and proc.stdout.strip():
+                            try:
+                                child_payload = json.loads(proc.stdout)
+                                if isinstance(child_payload, dict):
+                                    child_payload["git"] = {
+                                        **git_info,
+                                        "reexeced": True,
+                                    }
+                                    print(
+                                        json.dumps(
+                                            child_payload, ensure_ascii=False, indent=2
+                                        )
+                                    )
+                                    if proc.stderr:
+                                        sys.stderr.write(proc.stderr)
+                                    return proc.returncode
+                            except ValueError:
+                                pass
+                        if not args.json:
+                            print(
+                                f"[update] {git_info['note']}; reloading updated scripts/rsi.py"
+                            )
+                        if proc.stdout:
+                            sys.stdout.write(proc.stdout)
+                        if proc.stderr:
+                            sys.stderr.write(proc.stderr)
+                        return proc.returncode
+            else:
+                git_info["skipped"] = True
+                git_info["note"] = "skip git pull: no git remote configured"
+    else:
+        git_info["isGitRepo"] = False
+        git_info["skipped"] = True
+        git_info["note"] = "skip git pull: engine directory is not a git checkout"
+
+    init_actions = ensure_rsi_home(
+        engine_root, rsi_home, agents=resolved_agents, dry_run=args.dry_run
+    )
+    sync_res = run_sync(
+        engine_root, home_dir, sync_agents, dry_run=args.dry_run, rsi_home=rsi_home
+    )
+    selftest_report = (
+        None if args.dry_run else run_selftest(engine_root, home_dir, rsi_home)
+    )
+    ok = True if args.dry_run else bool(selftest_report["ok"])
+
+    report: dict[str, Any] = {
+        "ok": ok,
+        "dryRun": bool(args.dry_run),
+        "engineRoot": str(engine_root.resolve()),
+        "rsiHome": str(rsi_home.resolve()),
+        "home": str(home_dir),
+        "agents": resolved_agents,
+        "note": note_or_err,
+        "git": git_info,
+        "initActions": init_actions,
+        "sync": sync_res,
+        "selftest": selftest_report,
+    }
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if ok else 1
+
+    print(f"=== AgentRSI Update {'(DRY-RUN) ' if args.dry_run else ''}===")
+    print(f"Engine Repo (RO) : {report['engineRoot']}")
+    print(f"Personal RSI (RW): {report['rsiHome']}")
+    print(f"Target Agents    : {', '.join(resolved_agents)}")
+    if note_or_err:
+        print(f"  [NOTE] {note_or_err}")
+    print("\n1. Engine Repository Update:")
+    if git_info.get("note"):
+        print(f"  * {git_info['note']}")
+    for warn in git_info["warnings"]:
+        print(f"  [WARN] {warn}")
+    print("\n2. Personal Space & Multi-Agent Sync:")
+    for act in init_actions:
+        print(f"  * {act}")
+    for act in sync_res["actions"]:
+        print(f"  * {act}")
+    for warn in sync_res["warnings"]:
+        print(f"  [WARN] {warn}")
+    if selftest_report is not None:
+        print(
+            f"\n3. End-to-End Selftest ({selftest_report['passed']}/{selftest_report['total']}):"
+        )
+        for chk in selftest_report["checks"]:
+            tag = "PASS" if chk["ok"] else "FAIL"
+            print(f"  [{tag}] {chk['name']}: {chk['detail']}")
+            if not chk["ok"] and chk.get("remediation"):
+                print(f"         -> 修复建议: {chk['remediation']}")
+        if ok:
+            print(
+                f"UPDATE PASS ({selftest_report['passed']}/{selftest_report['total']})"
+            )
+        else:
+            print(
+                f"UPDATE FAIL ({selftest_report['passed']}/{selftest_report['total']})"
+            )
+    return 0 if ok else 1
 
 
 # ---------------------------------------------------------------------------
@@ -4071,7 +4569,7 @@ def cmd_init_fork(args: argparse.Namespace, repo_root: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rsi.py",
-        description="AgentRSI (Agent Toolbox 2.1) — isolated personal RSI space (~/.agent-rsi), bootstrap, selftest, OpenUI sandbox & multi-agent sync CLI.",
+        description="AgentRSI 2.1 — isolated personal RSI space (~/.agent-rsi), bootstrap, selftest, OpenUI sandbox & multi-agent sync CLI.",
     )
     parser.add_argument(
         "--root",
@@ -4189,6 +4687,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--home", default=None, help="Override user home directory.")
     p_sync.add_argument("--dry-run", action="store_true", help="Preview changes without modifying filesystem.")
 
+    p_upd = sub.add_parser(
+        "update",
+        help="Atomically fast-forward read-only engine, sync/prune multi-agent mounts, and run selftest.",
+    )
+    p_upd.add_argument(
+        "--agents",
+        default="auto",
+        help="auto (union of detected + configured), all, or comma-separated subset of agy,codex,claude,cursor.",
+    )
+    p_upd.add_argument("--home", default=None, help="Override user home directory.")
+    p_upd.add_argument(
+        "--skip-pull",
+        action="store_true",
+        help="Skip `git pull --ff-only` and only refresh personal space, mounts, pruning, and selftest.",
+    )
+    p_upd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview git pull and sync/prune actions without modifying filesystem.",
+    )
+    p_upd.add_argument("--json", action="store_true", help="Emit JSON report.")
+
     p_fork = sub.add_parser("init-fork", help="Reset author observations for a clean forked personal RSI repo.")
     p_fork.add_argument("--yes", action="store_true", help="Confirm resetting observations.jsonl.")
 
@@ -4237,6 +4757,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_doctor(args, engine_root)
     if args.command == "sync":
         return cmd_sync(args, engine_root, rsi_home)
+    if args.command == "update":
+        return cmd_update(args, engine_root, rsi_home)
     if args.command == "init-fork":
         return cmd_init_fork(args, engine_root)
     return 2

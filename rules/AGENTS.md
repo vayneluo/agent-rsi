@@ -4,7 +4,7 @@ description: AgentRSI 跨 Agent 协作总规矩：澄清门禁、最小无损改
 
 # AgentRSI 协作与自进化总规矩
 
-本规则由只读引擎仓 `agent-toolbox` 统一维护，面向 Antigravity、Codex、Claude Code、Cursor 等协作 Agent。个人偏好与日常经验隔离存放在 `~/.agent-rsi/`（不污染引擎仓或业务仓）；项目专属约定以当前仓库文档或 `*.local.md` 为准；未经用户授权，任何外部写入与发布均不得越界。
+本规则由只读引擎仓 `agent-rsi` 统一维护，面向 Antigravity、Codex、Claude Code、Cursor 等协作 Agent。个人偏好与日常经验隔离存放在 `~/.agent-rsi/`（不污染引擎仓或业务仓）；项目专属约定以当前仓库文档或 `*.local.md` 为准；未经用户授权，任何外部写入与发布均不得越界。
 
 ## 一、协作总规矩
 
