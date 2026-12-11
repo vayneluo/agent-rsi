@@ -31,22 +31,22 @@ description: 执行 AgentRSI 的 90/10 受控生成式 UI 门禁，针对高复�
 
 适用于需求对齐、架构评审与经验复盘，无需启动后端或安装 npm 依赖：
 
-1. **选用模板起草 `.oui`**：参考 `templates/openui/` 下的对应模板，编写 30~60 行紧凑的 OpenUI Lang 1.0 程序（首行以 `root = Card([...])` 开头，仅放决策关键维度，不堆砌整段代码）：
-   - 架构权衡：`templates/openui/architecture-tradeoff.oui`
-   - 多页签/表单重构：`templates/openui/ui-refactor-sandbox.oui`
-   - L2/L3 批量经验复盘：`templates/openui/rsi-batch-review.oui`
-2. **编译为单文件交互 HTML**（草稿保存为 `*.local.oui` / `*.local.html` 或系统临时目录，绝不污染公开跟踪文件）：
+1. **选用模板起草 `.oui`**：参考引擎仓 `templates/openui/` 下的对应模板，将草稿保存在 `~/.agent-rsi/sandboxes/` 或临时目录（绝不写入引擎仓或业务代码仓），编写 30~60 行紧凑的 OpenUI Lang 1.0 程序（首行 `root = Card([...])`）：
+   - 架构权衡：`architecture-tradeoff.oui`
+   - 多页签/表单重构：`ui-refactor-sandbox.oui`
+   - L2/L3 批量经验复盘：`rsi-batch-review.oui`
+2. **编译为单文件交互 HTML**（默认自动输出到 `~/.agent-rsi/sandboxes/<name>.html`，零污染引擎仓）：
 
 ```sh
 # 在 Orca 会话内联展示（写入 $ORCA_CHAT_SCRATCH_DIR 并输出 ::orca-visual 标签）：
-python scripts/rsi.py render-ui <draft.local.oui> --title "<沙盘标题>" --orca
+python <engine>/scripts/rsi.py render-ui <draft.oui> --title "<沙盘标题>" --orca
 
-# 独立浏览器打开（写入被 gitignore 的本地 HTML）：
-python scripts/rsi.py render-ui <draft.local.oui> --title "<沙盘标题>" --out learning/sandbox.local.html
+# 独立浏览器打开（默认写入 ~/.agent-rsi/sandboxes/<name>.html，也支持直接传内置模板名）：
+python <engine>/scripts/rsi.py render-ui architecture-tradeoff.oui --title "<沙盘标题>"
 ```
 
 3. **运行时韧性与拍板回执**：
-   - 生成的单文件 HTML 优先加载 `@openuidev/browser-bundle@0.2`（暴露 `window.__OpenUI = { React, createRoot, Renderer, openuiChatLibrary }`）渲染标准组件；
+   - 生成的单文件 HTML 优先加载 `@openuidev/browser-bundle@0.2`（`window.__OpenUI = { React, createRoot, Renderer, openuiChatLibrary }`）渲染标准组件；
    - 若离线、内网受限或存在自定义结构组件，自动无感回退至内置零依赖 OpenUI Lang AST 交互引擎，保证任何环境下 100% 可渲染、可切换页签与可编辑选项；
    - 页面底部固定**拍板回执栏（Decision Receipt Bar）**，将用户切换的页签、下拉选项、确认按钮与备注实时汇总为一行口令，点击「复制回执口令」粘贴回聊天即可闭环拍板。
 4. **Orca 内联呈现**：在支持内联可视化的 Orca 会话中，使用 `render-ui --orca` 输出的标记嵌入正文，并紧跟 ≤10 行纯文本核心摘要：

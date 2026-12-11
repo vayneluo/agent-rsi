@@ -12,7 +12,7 @@
 
 3. **单一事实源与零告警校验**
    - 公开经验以 `learning/observations.jsonl` 为唯一事实源，不手工直接改写派生文件。
-   - 修改经验账本、技能或规则后，必须执行：
-     - `python scripts/rsi.py render`：同步生成 `learning/inbox.md` 与 `site/ledger-data.js`；
+   - 修改引擎仓公开经验账本、技能或规则后，必须执行：
+     - `python scripts/rsi.py render --engine`：同步生成 `learning/inbox.md` 与 `site/ledger-data.js`；
      - `python scripts/rsi.py doctor`：确认 0 泄密、0 漂移、规则字节与 `SKILL.md` 行数预算合规。
    - 公共技能 `skills/*/SKILL.md` 软上限 120 行，超限时将长参考材料拆入同目录 `references/`。

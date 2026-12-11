@@ -4,7 +4,7 @@ description: AgentRSI 跨 Agent 协作总规矩：澄清门禁、最小无损改
 
 # AgentRSI 协作与自进化总规矩
 
-本规则由 `agent-toolbox` 统一维护，面向 Antigravity、Codex、Claude Code、Cursor 等协作 Agent。项目专属约定以当前仓库文档或 `*.local.md` 为准；未经用户授权，任何外部写入与发布均不得越界。
+本规则由只读引擎仓 `agent-toolbox` 统一维护，面向 Antigravity、Codex、Claude Code、Cursor 等协作 Agent。个人偏好与日常经验隔离存放在 `~/.agent-rsi/`（不污染引擎仓或业务仓）；项目专属约定以当前仓库文档或 `*.local.md` 为准；未经用户授权，任何外部写入与发布均不得越界。
 
 ## 一、协作总规矩
 
@@ -33,13 +33,13 @@ description: AgentRSI 跨 Agent 协作总规矩：澄清门禁、最小无损改
   3. `blindspot`：代码审查或排障抓出的共性盲区；
   4. `ritual`：重复出现 ≥2 次的交付仪式或验收路径。
 
-- **执行中零打断**：处理任务期间不弹出确认打断工作流；未经用户确认，绝不直接修改公开的 `SKILL.md`、`rules/AGENTS.md` 或 `learning/inbox.md`。
+- **执行中零打断**：处理任务期间不弹出确认打断工作流；未经用户确认，绝不直接修改引擎仓公开的 `SKILL.md`、`rules/AGENTS.md` 或个人已确认规则/技能。
 
 - **L1 尾声轻提示**：本轮捕获新信号时，仅在最终回复末尾附 1~3 行编号纯文本尾注：
-  `💡 [RSI 候选] ① <一句话抽象经验>（建议去向：skill/rule/inbox/local）。回复「沉淀 1」入库，忽略则暂存本地账本。`
-  未确认条目静默记入 gitignore 的 `learning/ledger.local.jsonl`。
+  `💡 [RSI 候选] ① <一句话抽象经验>（建议去向：skill/rule/inbox/local）。回复「沉淀 1」入库，忽略则暂存个人空间。`
+  未确认条目静默通过 `rsi.py add` 记入独立的 `~/.agent-rsi/learning/staged.jsonl`，绝不写入引擎仓或业务仓。
 
-- **L2 阈值复盘**：当本地待确认 ≥5 条、同一模式 `hit_count >= 2` 重现，或用户调用 `/learn` /「复盘经验」时，通过 `rsi-steward` 输出脱敏预览与建议去向清单供批量拍板。
+- **L2 阈值复盘**：当个人空间待确认 ≥5 条、同一模式 `hit_count >= 2` 重现，或用户调用 `/learn` /「复盘经验」时，通过 `rsi-steward` 输出脱敏预览与建议去向清单供批量拍板，并沉淀至 `~/.agent-rsi/`。
 
 - **L3 防腐化巡检**：定期归档超过 30 天且仅命中 1 次的偶发观察；单个 `SKILL.md` 超过 120 行时提议将长资料拆入 `references/`，保持上下文精简。
 

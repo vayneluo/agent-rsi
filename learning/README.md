@@ -1,15 +1,15 @@
 # 双层结构化经验账本
 
-本目录承载 AgentRSI 的记忆层，用「本地私有暂存 → 人工确认脱敏 → 公开结构化事实源 → 派生视图」把零散经验沉淀为可追溯的工程资产。
+AgentRSI 采用「只读开源引擎仓 + 独立个人进化空间 `~/.agent-rsi/`」的双根隔离模型：日常经验采样、复盘与交互看板默认全部落在 `~/.agent-rsi/learning/`，绝不污染引擎仓库或任何业务代码仓；仅当维护者显式执行 `publish` 时，才将已脱敏的通用经验沉淀回本目录的公开台账。
 
-## 双层架构与文件分工
+## 目录与文件分工
 
-| 文件 | 可见性 | 职责 |
+| 位置 | 可见性 | 职责 |
 | --- | --- | --- |
-| `ledger.local.jsonl` | 仅本地（`.gitignore`） | L1 静默暂存未经确认的候选观察，允许携带本机私有上下文引用（`private_refs`）。 |
-| [`observations.jsonl`](observations.jsonl) | 公开唯一事实源 | 经用户确认且通过防泄密脱敏校验的结构化台账，记录频次与血缘（`promoted_to`）。 |
-| [`inbox.md`](inbox.md) | 公开派生视图 | 由 `python scripts/rsi.py render` 确定性生成，便于人眼阅读与 Git 审阅。 |
-| `dashboard.local.html` | 仅本地（`.gitignore`） | 由 `python scripts/rsi.py dashboard` 生成的交互式本地复盘看板。 |
+| `~/.agent-rsi/learning/staged.jsonl` | 仅本机个人空间 | L1 静默暂存未经确认的候选观察，允许携带私有排障线索（`private_refs`）。 |
+| `~/.agent-rsi/learning/observations.jsonl` | 个人已确认台账 | 经用户确认并通过防泄密校验的个人经验事实源；`inbox.md` 与 `dashboard.html` 为派生视图。 |
+| `learning/observations.jsonl`（本仓库） | 开源公开事实源 | 引擎仓自带的公开脱敏经验基准，维护者通过 `rsi.py publish` 显式上游更新。 |
+| [`inbox.md`](inbox.md)（本仓库） | 开源派生视图 | 由 `python scripts/rsi.py render --engine` 确定性生成，同时同步更新 `site/ledger-data.js`。 |
 
 ## 采样类别与信号类型
 
@@ -27,29 +27,29 @@
 
 经验确认后按抽象层级分流，并在 `promoted_to` 字段记录落点以追踪血缘：
 
-1. **通用协作原则** → `rules/AGENTS.md`（保持精简，总字节 < 24 KB）；
-2. **项目私有约束** → 目标仓库文档或本地 `*.local.md`（不进入本公开库）；
-3. **可执行流程** → `skills/<name>/SKILL.md` 或 `references/`（单个 `SKILL.md` ≤ 120 行）；
-4. **方法论观察 / 决策依据** → 保留在 `learning/observations.jsonl` 或目标项目 ADR。
+1. **个人通用偏好** → `~/.agent-rsi/rules/personal.md`（同步合并进各客户端围栏，不污染引擎仓）；
+2. **项目私有约束** → 目标业务仓库文档或本地 `*.local.md`；
+3. **可执行流程** → `~/.agent-rsi/skills/<name>/SKILL.md`（个人技能），或维护者 `publish` 至引擎仓 `skills/`（`SKILL.md` ≤ 120 行）；
+4. **方法论观察 / 决策依据** → 保留在 `~/.agent-rsi/learning/observations.jsonl` 或目标项目 ADR。
 
 ## 常用 CLI 命令
 
 ```sh
-# 1. 查看公私账本漏斗、技能行数预算与跨 Agent 挂载状态
+# 1. 查看个人空间漏斗、引擎预算与跨 Agent 挂载状态
 python scripts/rsi.py status
 
-# 2. 暂存新候选到本地私有账本（或对已有模式累加命中次数）
+# 2. 日常暂存与累加命中（只写入 ~/.agent-rsi/learning/staged.jsonl）
 python scripts/rsi.py add --category "编码与审查" --signal blindspot \
   --scenario "<脱敏场景>" --action "<可执行动作与适用范围>"
 python scripts/rsi.py add --bump OBS-20261211-04
 
-# 3. 确认并脱敏晋升至公开账本（自动剥离 private_refs 并执行 render）
-python scripts/rsi.py promote OBS-20261211-04 --status promoted --promoted-to rules/AGENTS.md
+# 3. 确认并沉淀到个人台账（写入 ~/.agent-rsi/learning/observations.jsonl 并渲染个人 inbox.md）
+python scripts/rsi.py promote OBS-20261211-04 --status confirmed
 
-# 4. 同步派生视图（learning/inbox.md + site/ledger-data.js）并做防泄密体检
-python scripts/rsi.py render
-python scripts/rsi.py doctor
-
-# 5. 生成本地交互式复盘看板（L2 批量拍板）
+# 4. 生成个人交互式复盘看板（~/.agent-rsi/learning/dashboard.html）
 python scripts/rsi.py dashboard
+
+# 5. 维护者显式上游贡献至公开引擎仓 + 重渲染引擎视图 + 防泄密体检
+python scripts/rsi.py publish OBS-20261211-04 --yes
+python scripts/rsi.py render --engine && python scripts/rsi.py doctor
 ```

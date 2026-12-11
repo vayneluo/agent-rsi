@@ -3,257 +3,579 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Agent RSI · Agent Toolbox 2.0 — 个人自我进化与经验沉淀微系统</title>
-  <meta name="description" content="把日常交付中的纠偏、取舍与审查盲区，沉淀成所有 Agent 共享的肌肉记忆。双层脱敏经验账本、跨 Agent 实时同源挂载、受控 90/10 OpenUI 拍板沙盘。" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css" />
+  <meta name="color-scheme" content="light" />
+  <title>Agent RSI · AgentToolbox — 让你的 Agent 越用越懂你的工作方式</title>
+  <meta name="description" content="把日常协作中的纠偏、方案取舍与排障经验留存在本机独立空间 ~/.agent-rsi，自动同步给你的所有编码 Agent。一句指令装好，不污染代码仓库，敏感信息留在本机。" />
+  <link rel="stylesheet" href="./site.css" />
   <script src="./theme.js"></script>
 </head>
 <body>
-  <header class="navbar">
-    <div class="container nav-inner">
-      <a class="nav-brand" href="#install">
-        <span class="brand-mark">RSI</span>
-        <span>Agent RSI</span>
-        <span class="brand-ver">v2.0</span>
+  <div class="grain" aria-hidden="true"></div>
+
+  <header class="nav" id="topNav">
+    <div class="wrap nav-in">
+      <a class="brand" href="#top" aria-label="AgentToolbox Agent RSI 首页">
+        <span class="mark" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+            <path d="M 8 2.2 L 13.2 7.4 L 11.7 8.9 L 9.1 6.3 V 13.6 H 6.9 V 6.3 L 4.3 8.9 L 2.8 7.4 L 8 2.2 Z" fill="currentColor" />
+          </svg>
+        </span>
+        <span class="brand-name">AgentToolbox</span>
+        <span class="brand-rule" aria-hidden="true"></span>
+        <span class="brand-prod">AGENT RSI</span>
       </a>
+
       <nav class="nav-links" aria-label="主导航">
-        <a href="#install">安装装配</a>
-        <a href="#architecture">五层微内核</a>
-        <a href="#flywheel">RSI 飞轮与体检</a>
-        <a href="#openui">90/10 OpenUI 沙盘</a>
-        <a href="#ledger">实时台账与技能</a>
+        <a href="#install">安装接入</a>
+        <a href="#logic">运行逻辑</a>
+        <a href="#preview">使用效果</a>
+        <a href="#isolation">目录隔离</a>
       </nav>
-      <div class="nav-actions">
-        <div class="theme-pill" role="group" aria-label="主题切换">
-          <button type="button" data-theme-option="light" aria-pressed="true">浅色</button>
-          <button type="button" data-theme-option="dark" aria-pressed="false">深色</button>
+
+      <div class="nav-right">
+        <div class="seg" role="group" aria-label="明暗主题切换">
+          <button type="button" id="themeLight" aria-label="切换到浅色模式" aria-pressed="true" title="浅色模式 (D)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+          </button>
+          <button type="button" id="themeDark" aria-label="切换到深色模式" aria-pressed="false" title="深色模式 (D)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          </button>
         </div>
-        <span class="kbd-hint" title="按 D 快速切换深浅主题"><kbd>D</kbd></span>
-        <a class="nav-gh" href="https://github.com/vayneluo/agent-toolbox" target="_blank" rel="noopener">GitHub ↗</a>
+        <button class="btn btn-ghost btn-sm" type="button" id="navInspectBtn">查看指令</button>
+        <a class="btn btn-accent btn-sm" href="#install">立即安装</a>
       </div>
     </div>
   </header>
 
-  <main>
-    <!-- Section 1: Hero & Multi-Agent Install Console -->
-    <section id="install" class="hero">
-      <div class="hero-field-wrap" aria-hidden="true">
-        <svg id="hero-dot-field" class="hero-field"></svg>
+  <main id="top">
+    <!-- Hero & 20-Client One-Click Install Console -->
+    <section class="hero">
+      <div class="hero-art" aria-hidden="true">
+        <div class="field" id="heroField"></div>
       </div>
-      <div class="container hero-grid">
-        <div class="hero-copy">
-          <span class="micro-label"><span class="dot"></span>RECURSIVE SELF-IMPROVEMENT · GIT-NATIVE MICRO-KERNEL</span>
-          <h1 class="hero-title">Agent <span class="accent">RSI</span></h1>
-          <p class="hero-sub">Agent Toolbox · 个人自我进化与经验沉淀微系统</p>
-          <p class="hero-tagline">把日常交付中的纠偏、取舍与审查盲区，沉淀成所有 Agent 共享的肌肉记忆。</p>
-          <ul class="hero-checks">
-            <li><span class="check-ico">✓</span>双层公私隔离账本 · <code>doctor</code> 防泄密零告警门禁</li>
-            <li><span class="check-ico">✓</span>单源实时挂载 · 跨 Agent 零分叉（split-brain）同步</li>
-            <li><span class="check-ico">✓</span>90/10 受控 OpenUI · 纯文本保底不喧宾夺主</li>
+
+      <div class="wrap hero-in">
+        <div class="hero-lead">
+          <h1 class="display"><span class="a">Agent <span class="grad">RSI</span></span></h1>
+          <p class="tagline">让你的 Agent 越用越懂你的工作方式。</p>
+          <p class="sub">把日常协作中的纠偏、方案取舍与排障经验留存在本机独立空间，自动同步给你的所有编码 Agent。不污染代码仓库，敏感信息留在本机。</p>
+
+          <ul class="checks">
+            <li>
+              <span class="chk" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M 4 12.5 L 9 17.5 L 20 6.5" /></svg>
+              </span>
+              <span><b>一句指令装好</b>复制安装指令发给你的 Agent，它会自动完成拉取、配置、环境自检并给出上手说明</span>
+            </li>
+            <li>
+              <span class="chk" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M 4 12.5 L 9 17.5 L 20 6.5" /></svg>
+              </span>
+              <span><b>不污染原仓库</b>日常积累的习惯、经验与个人技能全部存放在独立的 <code>~/.agent-rsi</code> 目录，随时升级零冲突</span>
+            </li>
+            <li>
+              <span class="chk" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M 4 12.5 L 9 17.5 L 20 6.5" /></svg>
+              </span>
+              <span><b>多客户端共享</b>在一款工具里教会它的工作习惯，本机其他已接入的 Agent 开新对话直接可用</span>
+            </li>
           </ul>
         </div>
 
-        <div class="console-card" aria-label="多 Agent 装配控制台">
-          <div class="console-head">
-            <div>
-              <span class="micro-label">MULTI-AGENT INSTALL CONSOLE</span>
-              <h2>选择你的 Agent</h2>
-            </div>
-            <div class="os-switch" role="group" aria-label="操作系统切换">
-              <button type="button" data-os="win" class="is-active">Windows PowerShell</button>
-              <button type="button" data-os="posix">macOS · Linux</button>
-            </div>
+        <section class="console-card" id="install" aria-label="一句指令安装控制台">
+          <div class="cc-head">
+            <span class="cc-label">选择你的 Agent</span>
+            <span class="rule" aria-hidden="true"></span>
+            <span class="cc-note">已支持 <b id="agentTotal">20</b> 个客户端</span>
           </div>
 
-          <div id="agent-grid" class="agent-grid" role="radiogroup" aria-label="12 款编码 Agent 客户端"></div>
+          <div class="agents">
+            <div class="agent-grid" id="agentGrid" role="group" aria-label="选择编码 Agent 客户端"></div>
+          </div>
 
-          <div id="mode-bar" class="mode-bar" role="tablist" aria-label="装配模式"></div>
+          <div class="agents-foot">
+            <a href="https://github.com/lobehub/lobe-icons" target="_blank" rel="noreferrer noopener">图标来源</a>
+            <button class="copy-mini" type="button" id="inspectPromptBtn">查看完整指令 / 终端命令</button>
+            <span class="sp" id="agentNote">已选 Antigravity</span>
+          </div>
 
-          <div class="terminal-box">
-            <div class="term-top">
-              <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-              <span id="term-title" class="term-title">配置 AgentRSI · Antigravity · 实时同源挂载</span>
-              <span class="term-badge">READY</span>
+          <div class="term">
+            <div class="term-bar">
+              <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="term-title" id="termTitle">在 Antigravity 中安装 AgentRSI</span>
+              <span class="term-state" id="termState" data-tone="ok"><span class="sd"></span>可直接复制</span>
             </div>
-            <pre id="term-code" class="term-body"></pre>
-            <div class="term-foot">
-              <div class="term-meta">
-                <span>ledger · git-native jsonl</span>
-                <span>privacy · doctor-gated</span>
-                <span>openui · 90/10 gated</span>
+            <div class="term-body">
+              <div class="term-preview">
+                <div class="tp-cmd">
+                  <span class="cash" aria-hidden="true">›</span>
+                  <span class="txt" id="tpText">请帮我在 Antigravity 全自动安装并自检 AgentRSI，初始化独立个人空间 ~/.agent-rsi 并输出验收报告与首次上手说明…</span>
+                </div>
+                <div class="tp-meta">
+                  <span>仓库 github.com/vayneluo/agent-toolbox</span>
+                  <span class="sep">·</span>
+                  <span class="tok">个人目录 ~/.agent-rsi（独立隔离）</span>
+                  <button class="copy-mini" type="button" id="openModalMini">预览全文</button>
+                </div>
               </div>
-              <button id="copy-install-btn" class="copy-btn" type="button">复制指令</button>
+              <button class="btn btn-accent" type="button" id="primaryBtn">复制安装指令</button>
+            </div>
+            <div class="term-foot">
+              <span>mode · 发给 Agent 自动安装自检</span>
+              <span>storage · 本机独立目录 ~/.agent-rsi</span>
+              <span class="sp"><span class="ok">不污染原代码仓库</span></span>
             </div>
           </div>
 
-          <div class="micro-hints">
-            <div class="hint-item"><span class="hint-num">01</span>仅依赖 Python 3.10+ 标准库，零第三方 pip 包。</div>
-            <div class="hint-item"><span class="hint-num">02</span>支持 <code>--dry-run</code> 先预览变更，绝不覆盖私有规则块。</div>
-            <div class="hint-item"><span class="hint-num">03</span>Windows 自动使用目录联接（Junction），无需管理员权限。</div>
-            <div class="hint-item"><span class="hint-num">04</span>拉取仓库更新后，全部已挂载 Agent 实时生效。</div>
+          <div class="hint">
+            <div class="hint-item"><span class="n">01</span><span>把复制好的安装指令直接粘贴给你选中的 Agent，它会自动完成拉取、目录挂载与环境自检。</span></div>
+            <div class="hint-item"><span class="n">02</span><span>日常沉淀的个人习惯、经验与新增技能只保存在本机 <code>~/.agent-rsi</code>，不会修改开源引擎或你的业务代码仓。</span></div>
+            <div class="hint-item"><span class="n">03</span><span>自检通过后，Agent 会向你输出《安装验收报告》和首次使用说明；新开一个对话即可正式生效。</span></div>
+            <div class="hint-item"><span class="n">04</span><span>后续想升级新功能时，对任意已接入的 Agent 说「帮我更新 AgentRSI」即可无损同步。</span></div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- Section 1: Running Logic Flowchart + Synchronized Visual Stage -->
+    <section class="sec" id="logic">
+      <div class="wrap">
+        <div class="sec-head">
+          <div>
+            <h2>它是怎么运行的</h2>
+            <p>不需要专门停下来写总结，也不会在写代码途中弹窗打断你。经验沉淀顺着平时的对话自然完成。</p>
+          </div>
+          <button class="btn btn-ghost btn-sm" type="button" id="autoFlowBtn" aria-pressed="false">自动演示流程</button>
+        </div>
+
+        <div class="flow-track" id="flowTrack" role="group" aria-label="运行逻辑流程图">
+          <button class="flow-card" type="button" data-step="0" aria-pressed="true">
+            <span class="flow-num">日常对话</span>
+            <h3>对话中自然识别</h3>
+            <p>你在任务里纠正了做法、敲定了方案取舍，或排查出一个隐藏盲区；干活过程零打断，仅在收尾附一行轻提示。</p>
+          </button>
+          <div class="flow-arrow" data-arrow="0" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <path d="M3 9h11m0 0-4-4m4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </div>
+
+          <button class="flow-card" type="button" data-step="1" aria-pressed="false">
+            <span class="flow-num">顺手留存</span>
+            <h3>点头存入个人空间</h3>
+            <p>觉得值得留存时顺手回一句「记下来」，条目立即写入本机独立的 <code>~/.agent-rsi</code> 目录，不碰当前项目仓库。</p>
+          </button>
+          <div class="flow-arrow" data-arrow="1" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <path d="M3 9h11m0 0-4-4m4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </div>
+
+          <button class="flow-card" type="button" data-step="2" aria-pressed="false">
+            <span class="flow-num">隐私提炼</span>
+            <h3>自动隐私过滤与提炼</h3>
+            <p>自动检查并剥离工单号、本机路径、内网地址与密钥凭据；把通用偏好整理成协作规矩，把固定步骤沉淀为技能。</p>
+          </button>
+          <div class="flow-arrow" data-arrow="2" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <path d="M3 9h11m0 0-4-4m4 4-4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </div>
+
+          <button class="flow-card" type="button" data-step="3" aria-pressed="false">
+            <span class="flow-num">跨端共享</span>
+            <h3>多客户端同步共享</h3>
+            <p>本机所有已接入的编码 Agent 共用同一套个人规矩与技能库，换个客户端开新窗口无需重新交代背景。</p>
+          </button>
+        </div>
+
+        <div class="logic-stage">
+          <div class="term">
+            <div class="term-bar">
+              <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="term-title" id="logicTermTitle">实时对话现场 · 对话中自然识别</span>
+              <span class="term-state" data-tone="ok"><span class="sd"></span>零打断</span>
+            </div>
+            <div class="stage-chat" id="logicChat"></div>
+          </div>
+
+          <div class="state-card">
+            <div class="state-head">
+              <span class="state-title">后台数据流与安全状态</span>
+              <span class="badge-ok" id="logicBadge">隐私体检就绪</span>
+            </div>
+
+            <div class="pipe-list">
+              <div class="pipe-node is-active" data-pipe="0">
+                <div class="pipe-left">
+                  <span class="pipe-dot"></span>
+                  <div>
+                    <div class="pipe-name">当前对话</div>
+                    <div class="pipe-sub">静默识别纠偏、取舍与排障结论</div>
+                  </div>
+                </div>
+                <span class="pipe-tag" data-pipe-tag="0">监听中</span>
+              </div>
+
+              <div class="pipe-node" data-pipe="1">
+                <div class="pipe-left">
+                  <span class="pipe-dot"></span>
+                  <div>
+                    <div class="pipe-name">隐私体检滤网</div>
+                    <div class="pipe-sub">自动拦截单号、本机路径、内网地址与密钥</div>
+                  </div>
+                </div>
+                <span class="pipe-tag" data-pipe-tag="1">待触发</span>
+              </div>
+
+              <div class="pipe-node" data-pipe="2">
+                <div class="pipe-left">
+                  <span class="pipe-dot"></span>
+                  <div>
+                    <div class="pipe-name"><code>~/.agent-rsi</code> 个人空间</div>
+                    <div class="pipe-sub">独立留存你的个人习惯、经验与专属技能</div>
+                  </div>
+                </div>
+                <span class="pipe-tag" data-pipe-tag="2">待写入</span>
+              </div>
+
+              <div class="pipe-node" data-pipe="3">
+                <div class="pipe-left">
+                  <span class="pipe-dot"></span>
+                  <div>
+                    <div class="pipe-name">多客户端共享挂载</div>
+                    <div class="pipe-sub">新开对话自动带入同一套个人工作习惯</div>
+                  </div>
+                </div>
+                <div class="sync-icons" id="syncIcons">
+                  <span class="sync-chip" title="Antigravity"><img src="./icons/antigravity-color.svg" alt="Antigravity" /></span>
+                  <span class="sync-chip" title="Codex"><img src="./icons/codex-color.svg" alt="Codex" /></span>
+                  <span class="sync-chip" title="Claude Code"><img src="./icons/claudecode-color.svg" alt="Claude Code" /></span>
+                  <span class="sync-chip" title="Cursor"><img class="mono" src="./icons/cursor.svg" alt="Cursor" /></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="clean-banner">
+              <span>业务代码仓 &amp; 开源引擎仓</span>
+              <strong>保持干净 · 未做修改</strong>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Section 2: Five-Layer Micro-Kernel Explorer -->
-    <section id="architecture" class="section">
-      <div class="container">
-        <div class="section-head">
+    <!-- Section 2: Interactive 3-Scene Product Sandbox -->
+    <section class="sec" id="preview">
+      <div class="wrap">
+        <div class="sec-head">
           <div>
-            <span class="micro-label"><span class="dot"></span>02 · FIVE-LAYER MICRO-KERNEL</span>
-            <h2>五层微内核架构浏览器</h2>
-            <p>用最小文件集合承接规则、记忆、技能、模板与自动化脚本，每一层都有明确的公私隔离边界与上下文预算硬顶。</p>
-          </div>
-          <div class="badge-row">
-            <span class="pill accent">规则预算 ≤ 24 KB</span>
-            <span class="pill accent">SKILL.md 软上限 ≤ 120 行</span>
-            <span class="pill local">*.local.* 永不入 Git</span>
+            <h2>真实交互效果</h2>
+            <p>平时写代码保持干净利落的纯文字回复；遇到复杂方案拍板时按需展开交互沙盘；第一次装好自带上手指引。</p>
           </div>
         </div>
 
-        <div class="arch-layout">
-          <div id="layer-list" class="layer-list" role="tablist" aria-label="微内核五层目录"></div>
-          <div id="layer-detail" class="arch-detail" role="tabpanel"></div>
+        <div class="console-card preview-card">
+          <div class="scene-bar" role="tablist" aria-label="真实交互效果场景切换">
+            <button class="scene-tab" type="button" role="tab" data-scene="0" aria-selected="true">首次安装验收与引导</button>
+            <button class="scene-tab" type="button" role="tab" data-scene="1" aria-selected="false">日常对话顺手留存</button>
+            <button class="scene-tab" type="button" role="tab" data-scene="2" aria-selected="false">复杂方案交互沙盘</button>
+          </div>
+
+          <!-- Scene 1: Onboarding & Verification Report -->
+          <div class="scene-panel is-active" data-scene-panel="0" role="tabpanel">
+            <div class="scene-grid">
+              <div class="scene-box">
+                <div class="scene-box-head">
+                  <h3>自动安装与端到端自检过程</h3>
+                  <button class="copy-mini" type="button" id="replayInstallBtn">重播验收动画</button>
+                </div>
+                <ul class="check-log" id="installCheckLog">
+                  <li><span class="ok-pill">✓</span><span>拉取只读引擎到 <code>~/.agent-rsi/engine</code>（校验环境就绪）</span></li>
+                  <li><span class="ok-pill">✓</span><span>初始化独立个人空间 <code>~/.agent-rsi</code>（保留原有全部配置）</span></li>
+                  <li><span class="ok-pill">✓</span><span>完成本机客户端技能与协作规则安全挂载</span></li>
+                  <li><span class="ok-pill">✓</span><span>经验暂存、隐私拦截与交互沙盘离线编译测试通过</span></li>
+                  <li><span class="ok-pill">✓</span><span>核对只读引擎目录与业务仓库：均保持干净未修改</span></li>
+                  <li><span class="ok-pill">✓</span><span>环境与目录隔离自检全部通过，已生成上手指引</span></li>
+                </ul>
+              </div>
+
+              <div class="guide-card">
+                <div class="scene-box-head">
+                  <h4>《安装验收报告与首次上手指引》</h4>
+                  <span class="badge-ok">自检全部通过</span>
+                </div>
+                <div class="guide-kv">
+                  <div><b>开源引擎目录（只读）：</b><code>~/.agent-rsi/engine</code> · 状态干净，后续随时无冲突升级</div>
+                  <div><b>个人进化空间（读写）：</b><code>~/.agent-rsi/</code> · 日常经验与技能完全独立，不污染代码仓</div>
+                  <div><b>已接通客户端：</b>Antigravity、Codex、Claude Code（新开窗口即生效）</div>
+                </div>
+                <ol class="guide-steps">
+                  <li><b>平时照常对话：</b>开发途中不弹窗打断；收尾如出现轻提示，值得记就回一句「记下来」。</li>
+                  <li><b>定期整理经验：</b>随时说「复盘经验」，集中查看近期积累的习惯并决定保留或归档。</li>
+                  <li><b>复杂方案先看沙盘：</b>遇到多套方案权衡或复杂改版，说「出个交互沙盘」点选确认后再写代码。</li>
+                  <li><b>立即生效与升级：</b>新开一个对话窗口即可生效；日后想升级直接说「更新 AgentRSI」。</li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          <!-- Scene 2: Everyday Effortless Capture -->
+          <div class="scene-panel" data-scene-panel="1" role="tabpanel">
+            <div class="scene-grid">
+              <div class="term">
+                <div class="term-bar">
+                  <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                  <span class="term-title">日常开发对话 · 纯文字回复 + 尾声轻提示</span>
+                  <span class="term-state" data-tone="ok"><span class="sd"></span>低打扰</span>
+                </div>
+                <div class="stage-chat">
+                  <div class="chat-msg">
+                    <span class="chat-role">Agent · 任务交付</span>
+                    <div class="chat-text">已完成设置页重构并跑通回归测试：旧版高级选项已从界面隐藏，同时保存接口原样保留历史字段值，不会误清空老用户数据。</div>
+                  </div>
+                  <div class="chat-msg is-note">
+                    <span class="chat-role">尾声轻提示</span>
+                    <div class="chat-text">💡 发现可复用经验：界面隐藏旧字段时保存接口应原样透传历史值。需要记入个人空间吗？</div>
+                  </div>
+                  <div class="capture-actions">
+                    <button class="btn btn-accent btn-sm" type="button" id="captureDemoBtn">点击体验：回复「记下来」</button>
+                    <button class="btn btn-ghost btn-sm" type="button" id="captureResetBtn" hidden>重置演示</button>
+                  </div>
+                  <div class="chat-msg is-user" id="captureReplyMsg" hidden>
+                    <span class="chat-role">你</span>
+                    <div class="chat-text">记下来</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="scene-box">
+                <div class="scene-box-head">
+                  <h3><code>~/.agent-rsi/learning/</code> 实时状态</h3>
+                  <span class="badge-ok" id="capturePrivacyBadge">等待确认</span>
+                </div>
+                <div class="ledger-preview-list" id="captureLedgerList">
+                  <div class="ledger-card">
+                    <div class="ledger-card-top">
+                      <strong>多页签筛选重置习惯</strong>
+                      <span>已同步到全部客户端</span>
+                    </div>
+                    <div>切换顶层页签时同步清空局部搜索条件与旧分页游标，避免展示上一页签残留数据。</div>
+                  </div>
+                </div>
+                <div class="repo-status-row">
+                  <span class="repo-pill">业务仓库状态：未修改</span>
+                  <span class="repo-pill">开源引擎状态：只读未改动</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Scene 3: Interactive Decision Sandbox -->
+          <div class="scene-panel" data-scene-panel="2" role="tabpanel">
+            <div class="sandbox-shell">
+              <div class="sb-tabs" role="tablist" aria-label="拍板沙盘分区">
+                <button class="sb-tab" type="button" role="tab" data-sb-tab="0" aria-selected="true">方案对比</button>
+                <button class="sb-tab" type="button" role="tab" data-sb-tab="1" aria-selected="false">字段兼容边界</button>
+                <button class="sb-tab" type="button" role="tab" data-sb-tab="2" aria-selected="false">排除范围</button>
+              </div>
+
+              <div class="sb-pane is-active" data-sb-pane="0">
+                <div class="option-grid">
+                  <button class="opt-card selected" type="button" data-plan="采用增量兼容方案">
+                    <strong>推荐 · 增量兼容方案</strong>
+                    <span>复用现有接口与数据结构，按模块分步替换界面，回滚成本低、零存量数据迁移风险。</span>
+                  </button>
+                  <button class="opt-card" type="button" data-plan="采用全新模型重写方案">
+                    <strong>备选 · 全新模型重写</strong>
+                    <span>新建独立数据模型与双写迁移脚本，代码更清爽但联调与发布窗口明显拉长。</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="sb-pane" data-sb-pane="1">
+                <div class="toggle-list">
+                  <label class="toggle-item">
+                    <input type="checkbox" data-check="隐藏字段原样透传" checked />
+                    <span><b>隐藏字段原样透传</b> — 界面收起旧选项时，保存提交继续保留历史配置值不清空</span>
+                  </label>
+                  <label class="toggle-item">
+                    <input type="checkbox" data-check="接口保留旧字段别名" />
+                    <span><b>接口保留旧字段别名</b> — 兼容尚未升级的移动端或定时任务调用方</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="sb-pane" data-sb-pane="2">
+                <div class="toggle-list">
+                  <label class="toggle-item">
+                    <input type="checkbox" data-check="排除未定稿分区" checked />
+                    <span><b>排除未定稿分区</b> — 本轮只交付已定稿交互区域，待确认中的扩展区留待下期</span>
+                  </label>
+                  <label class="toggle-item">
+                    <input type="checkbox" data-check="暂不改动历史报表导出" />
+                    <span><b>暂不改动历史报表导出</b> — 导出列结构保持原样，避免影响下游对账表</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="receipt-dock">
+                <span class="receipt-dock-label">确认回执栏</span>
+                <code class="receipt-dock-val" id="sandboxReceipt">确认方案：采用增量兼容方案 · 隐藏字段原样透传 · 排除未定稿分区</code>
+                <button class="btn btn-accent btn-sm" type="button" id="copyReceiptBtn">复制回执体验</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Section 3: Low-Interruption RSI Flywheel & Privacy Doctor -->
-    <section id="flywheel" class="section">
-      <div class="container">
-        <div class="section-head">
+    <!-- Section 3: Isolation Architecture & Built-in Capabilities -->
+    <section class="sec" id="isolation">
+      <div class="wrap">
+        <div class="sec-head">
           <div>
-            <span class="micro-label"><span class="dot"></span>03 · LOW-INTERRUPTION FLYWHEEL &amp; PRIVACY DOCTOR</span>
-            <h2>低打扰自进化飞轮与防泄密体检</h2>
-            <p>干活中途零打断：仅在 4 类高信噪比信号出现时静默暂存本地，经三级分级确认与 <code>rsi.py doctor</code> 零泄密门禁后四向分流。</p>
+            <h2>目录隔离与开箱能力</h2>
+            <p>把「跟随官方更新的开源引擎」与「只属于你的日常积累」彻底分开，既能随时一键升级，也不必担心隐私外泄。</p>
           </div>
         </div>
 
-        <div id="stage-grid" class="stage-grid" role="tablist" aria-label="飞轮四阶段"></div>
+        <div class="iso-diagram" aria-label="双目录隔离架构图">
+          <div class="iso-box">
+            <span class="iso-tag">只读 · 随时无痛升级</span>
+            <h3>开源引擎目录</h3>
+            <div class="iso-path">~/.agent-rsi/engine/</div>
+            <p>官方基础协作规矩、经验管理工具、交互沙盘渲染器与通用技能模板。<code>git status</code> 永远干净。</p>
+            <ul class="iso-list">
+              <li>├── rules/ · 官方协作基线</li>
+              <li>├── skills/ · 开箱通用技能模板</li>
+              <li>├── templates/ · 离线交互沙盘模板</li>
+              <li>└── scripts/ · 跨平台管理与自检工具</li>
+            </ul>
+          </div>
 
-        <div class="flywheel-split">
-          <div id="stage-detail" class="arch-detail"></div>
-          <div class="panel">
-            <div class="sim-tabs" id="sim-tabs" role="tablist" aria-label="终端交互模拟">
-              <button type="button" class="sim-btn is-active" data-sim="l1">L1 尾注采样</button>
-              <button type="button" class="sim-btn" data-sim="doctor">doctor 防泄密拦截</button>
-              <button type="button" class="sim-btn" data-sim="promote">promote 血缘入库</button>
+          <div class="iso-bridge">
+            <div class="bridge-arrows" aria-hidden="true">
+              <span>引擎底座</span>
+              <span>→</span>
+              <span>自动合并挂载</span>
+              <span>←</span>
+              <span>个人扩展</span>
             </div>
-            <pre id="sim-output" class="sim-output"></pre>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Section 4: Controlled Generative UI — 90/10 OpenUI Gate & Live Sandbox -->
-    <section id="openui" class="section">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="micro-label"><span class="dot"></span>04 · CONTROLLED GENERATIVE UI · 90/10 GATE</span>
-            <h2>受控生成式 UI 与实时交互沙盘</h2>
-            <p>90% 日常协作坚持纯文本直出，仅在跨过非线性复杂度阈值时触发 <code>openui-workbench</code>，并用「拍板回执栏」把交互收敛为一句可复制确认口令。</p>
-          </div>
-          <div class="badge-row">
-            <span class="pill public">保底：正文保留 ≤10 行纯文本</span>
-            <span class="pill local">熔断：回「纯文本 / 关 UI」即停</span>
-          </div>
-        </div>
-
-        <div class="ratio-card">
-          <div class="ratio-bar" aria-label="90% 纯文本与 10% 受控 OpenUI 比例">
-            <div class="ratio-text">90% 纯文本直出（四不用）</div>
-            <div class="ratio-ui">10% OpenUI</div>
-          </div>
-          <div id="scenario-chips" class="chip-row" role="tablist" aria-label="典型决策场景"></div>
-          <div id="gate-verdict" class="gate-verdict"></div>
-        </div>
-
-        <div class="sandbox-grid">
-          <div class="code-pane">
-            <div class="pane-head">
-              <span>ui-refactor-sandbox.oui · OpenUI Lang 1.0</span>
-              <span class="pill">~25 lines</span>
-            </div>
-            <pre id="oui-demo-code" class="oui-code"></pre>
-          </div>
-
-          <div class="preview-pane">
-            <div class="pane-head">
-              <span>Live Interactive Sandbox Preview</span>
-              <span class="pill accent">Zero-Backend · Offline Ready</span>
-            </div>
-            <div class="preview-body">
-              <div id="preview-tabs" class="preview-tabs" role="tablist" aria-label="沙盘交互页签"></div>
-              <div id="preview-tab-content"></div>
-              <div id="preview-checks" class="preview-checks"></div>
-            </div>
-            <div class="sandbox-receipt">
-              <span class="micro-label" style="color: var(--accent);">拍板回执</span>
-              <code id="demo-receipt"></code>
-              <button id="copy-receipt-btn" class="copy-btn" type="button">复制回执</button>
+            <div class="iso-bridge-title">自动合并挂载</div>
+            <p>官方底座 + 你的个人扩展 → 统一挂载到本机各款 Agent（保留各工具原有配置不覆盖）。</p>
+            <div class="bridge-clients">
+              <span><img src="./icons/antigravity-color.svg" alt="" />Antigravity</span>
+              <span><img src="./icons/codex-color.svg" alt="" />Codex</span>
+              <span><img src="./icons/claudecode-color.svg" alt="" />Claude Code</span>
+              <span><img class="mono" src="./icons/cursor.svg" alt="" />Cursor</span>
             </div>
           </div>
-        </div>
-      </div>
-    </section>
 
-    <!-- Section 5: Live Skills Health & Public Experience Ledger -->
-    <section id="ledger" class="section">
-      <div class="container">
-        <div class="section-head">
-          <div>
-            <span class="micro-label"><span class="dot"></span>05 · LIVE SKILLS HEALTH &amp; PUBLIC LEDGER</span>
-            <h2>技能健康预算与公开脱敏台账</h2>
-            <p>以下数据由 <code>python scripts/rsi.py render</code> 从 <code>learning/observations.jsonl</code> 与仓库 <code>SKILL.md</code> 实时确定性生成。</p>
+          <div class="iso-box is-personal">
+            <span class="iso-tag">独立读写 · 仅留本机</span>
+            <h3>你的个人空间</h3>
+            <div class="iso-path">~/.agent-rsi/</div>
+            <p>你的个人协作偏好、日常经验库与你新沉淀的专属技能全部留在这一处。可独立关联你自己的私有 Git 仓库跨电脑同步。</p>
+            <ul class="iso-list">
+              <li>├── rules/personal.md · 个人协作偏好</li>
+              <li>├── learning/ · 个人经验库与复盘看板</li>
+              <li>├── skills/ · 你新沉淀的专属技能</li>
+              <li>└── sandboxes/ · 交互拍板沙盘产物</li>
+            </ul>
           </div>
-          <div id="ledger-summary-badges" class="badge-row"></div>
         </div>
 
-        <div id="skills-health-grid" class="skills-grid"></div>
+        <div class="cap-grid">
+          <article class="cap-card">
+            <span class="cap-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 20h9" />
+                <path d="M 16.5 3.5 a 2.12 2.12 0 1 1 3 3 L 7 19 l -4 1 1 -4 Z" />
+              </svg>
+            </span>
+            <h3>经验自动归档与复盘</h3>
+            <p>在日常交付中顺手收集你的纠偏与方案选择，自动拦截敏感信息；积累一段时间后，说一句「复盘经验」即可集中整理。</p>
+          </article>
 
-        <div class="ledger-toolbar">
-          <div id="ledger-cats" class="cat-pills" role="tablist" aria-label="经验分类筛选"></div>
-          <input id="ledger-search" class="ledger-search" type="search" placeholder="搜索 OBS 编号、场景、建议动作或血缘路径..." aria-label="搜索公开经验台账" />
-        </div>
+          <article class="cap-card">
+            <span class="cap-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <path d="M3 10h18M9 10v10" />
+              </svg>
+            </span>
+            <h3>复杂方案交互拍板沙盘</h3>
+            <p>不需要额外启动网页后端；遇到多套技术方案权衡或复杂界面改版时，直接生成可点选的对比沙盘，对齐预期再写代码。</p>
+          </article>
 
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th style="width: 148px;">编号 / 日期</th>
-                <th style="width: 112px;">类别 / 信号</th>
-                <th>场景和依据</th>
-                <th>建议动作及适用范围</th>
-                <th style="width: 170px;">状态与血缘</th>
-              </tr>
-            </thead>
-            <tbody id="ledger-tbody"></tbody>
-          </table>
+          <article class="cap-card">
+            <span class="cap-icon" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M 9 11 l 3 3 L 22 4" />
+                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+              </svg>
+            </span>
+            <h3>工单与代码交付协同</h3>
+            <p>支持从截图或单号核对需求、自动排查关联前置单、在独立工作树安全改码，并串联独立代码审查与发布核对清单。</p>
+          </article>
         </div>
       </div>
     </section>
   </main>
 
-  <footer class="site-footer">
-    <div class="container footer-inner">
-      <div><strong>AgentRSI · Agent Toolbox 2.0</strong> — Git-native personal self-improvement micro-system. MIT License.</div>
-      <div class="footer-links">
-        <a href="https://github.com/vayneluo/agent-toolbox" target="_blank" rel="noopener">Repository</a>
-        <a href="https://github.com/vayneluo/agent-toolbox/blob/main/learning/inbox.md" target="_blank" rel="noopener">Inbox</a>
-        <a href="https://github.com/vayneluo/agent-toolbox/blob/main/rules/AGENTS.md" target="_blank" rel="noopener">Rules</a>
-        <a href="#install">Back to top ↑</a>
+  <footer class="foot">
+    <div class="wrap foot-in">
+      <span class="mark" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+          <path d="M 8 2.2 L 13.2 7.4 L 11.7 8.9 L 9.1 6.3 V 13.6 H 6.9 V 6.3 L 4.3 8.9 L 2.8 7.4 L 8 2.2 Z" fill="currentColor" />
+        </svg>
+      </span>
+      <span class="brand-name">AgentToolbox</span>
+      <span class="brand-prod">AgentRSI</span>
+      <span aria-hidden="true">·</span>
+      <span>个人 Agent 持续进化工具箱（MIT 开源）</span>
+
+      <div class="sp">
+        <a href="#install">安装接入</a>
+        <a href="#logic">运行逻辑</a>
+        <a href="#preview">交互效果</a>
+        <a href="#isolation">目录隔离</a>
+        <a href="https://github.com/vayneluo/agent-toolbox" target="_blank" rel="noreferrer noopener">GitHub</a>
+        <span class="foot-kbd">按 <kbd>D</kbd> 切换明暗</span>
       </div>
     </div>
   </footer>
 
-  <div id="global-toast" class="toast" role="status" aria-live="polite"></div>
+  <!-- Full Prompt & Manual Terminal Command Modal -->
+  <div class="scrim" id="promptModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modalTitle">在 Antigravity 中安装 AgentRSI</h3>
+        <button class="btn btn-ghost btn-sm" type="button" id="closeModalBtn" aria-label="关闭弹窗">关闭</button>
+      </div>
 
-  <script src="./ledger-data.js"></script>
+      <div class="modal-tabs" role="tablist" aria-label="安装方式切换">
+        <button class="modal-tab" type="button" role="tab" data-modal-tab="prompt" aria-selected="true">发给 Agent 的安装指令</button>
+        <button class="modal-tab" type="button" role="tab" data-modal-tab="cli" aria-selected="false">终端手动安装命令</button>
+      </div>
+
+      <pre class="copybox" id="modalCopyBox"></pre>
+
+      <div class="modal-foot">
+        <span id="modalFootHint">直接复制发送给你的 Agent，它会自动完成拉取、隔离配置与完整环境自检。</span>
+        <button class="btn btn-accent btn-sm" type="button" id="modalCopyBtn">复制当前内容</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
   <script src="./field.js"></script>
   <script src="./app.js"></script>
 </body>

@@ -5,8 +5,8 @@ $batchAction = "promote_recurring"
 $defaultDest = "skill"
 $customIds = ""
 
-header = CardHeader("AgentRSI 经验候选批量复盘台（L2/L3）", "审查本地暂存观察 · 脱敏校验 · 四向分流拍板")
-kpiCallout = Callout("info", "复盘触发条件", "本地 ledger.local.jsonl 待确认条目达到复盘阈值，或存在 hit_count ≥ 2 的高价值重复模式。")
+header = CardHeader("AgentRSI 经验候选批量复盘台（L2/L3）", "审查个人暂存观察 · 脱敏校验 · 四向分流拍板")
+kpiCallout = Callout("info", "复盘触发条件", "个人空间 ~/.agent-rsi/learning/staged.jsonl 待确认条目达到复盘阈值，或存在 hit_count ≥ 2 的高价值重复模式。")
 
 tabs = Tabs([tabCandidates, tabRouting, tabHygiene])
 
@@ -22,31 +22,31 @@ candidateTable = Table([
     "单次项目特定临时脚本参数约定（含本地路径）"
   ]),
   Col("建议去向", [
-    "skills/jira-issue-delivery",
-    "skills/jira-issue-delivery",
-    "learning/observations.jsonl",
+    "~/.agent-rsi/skills/jira-issue-delivery",
+    "~/.agent-rsi/skills/jira-issue-delivery",
+    "~/.agent-rsi/learning/observations.jsonl",
     "仅本地（local_only）"
   ])
 ])
 
 tabRouting = TabItem("routing", "四向分流与血缘规则", [routingTable])
 routingTable = Table([
-  Col("去向层级", ["通用协作原则", "可执行流程", "公开方法观察", "项目私有约束"]),
-  Col("落点文件", ["rules/AGENTS.md", "skills/<name>/SKILL.md", "learning/observations.jsonl", "*.local.md / ledger.local.jsonl"]),
-  Col("血缘记录（promoted_to）", ["rules/AGENTS.md", "skills/<name>/SKILL.md", "null（confirmed）", "仅本地保留"]),
-  Col("预算约束", ["≤ 24 KB", "≤ 120 行", "doctor 0 告警", "永不入 Git"])
+  Col("去向层级", ["通用协作原则", "可执行流程", "个人确认经验", "项目私有约束"]),
+  Col("落点文件", ["~/.agent-rsi/rules/personal.md", "~/.agent-rsi/skills/<name>/SKILL.md", "~/.agent-rsi/learning/observations.jsonl", "项目 *.local.md / ~/.agent-rsi/learning/staged.jsonl"]),
+  Col("血缘记录（promoted_to）", ["rules/personal.md", "skills/<name>/SKILL.md", "null（confirmed）", "仅本地保留（local_only）"]),
+  Col("预算约束", ["≤ 24 KB", "≤ 120 行", "doctor 0 告警", "永不入引擎仓 Git"])
 ])
 
 tabHygiene = TabItem("hygiene", "L3 防腐化巡检", [hygieneSteps])
 hygieneSteps = Steps([
-  StepsItem("归档 30 天单次观察", "清理超过 30 天且 hit_count == 1 的偶发条目，避免记忆稀释"),
+  StepsItem("归档 30 天单次观察", "清理 ~/.agent-rsi/learning/staged.jsonl 中超过 30 天且 hit_count == 1 的偶发条目，避免记忆稀释"),
   StepsItem("核查 SKILL.md 行数预算", "超 120 行立即拆分长表格与案例至 references/"),
-  StepsItem("执行 doctor 与 render", "确认 0 泄密且 inbox.md / site/ledger-data.js 同步零漂移")
+  StepsItem("执行 sync 与 selftest", "确认个人空间与只读引擎仓物理隔离、多端挂载同步且隐私防线 0 告警")
 ])
 
 triageForm = Form("rsiTriage", commitActions, [batchField, destField, idsField])
-batchField = FormControl("裁决策略", Select("batchAction", [SelectItem("promote_recurring", "一键沉淀全部重复观察（①②③），④ 保留本地（推荐）"), SelectItem("custom", "按下方自定义序号裁决"), SelectItem("defer", "暂缓晋升，保留在本地账本")], "选择批量策略", null, $batchAction))
-destField = FormControl("默认去向", Select("defaultDest", [SelectItem("skill", "优先沉淀至对应 Skill 并记录血缘"), SelectItem("rule", "写入 rules/AGENTS.md 总规矩"), SelectItem("inbox", "仅入公开 observations.jsonl")], "默认晋升去向", null, $defaultDest))
+batchField = FormControl("裁决策略", Select("batchAction", [SelectItem("promote_recurring", "一键沉淀全部重复观察（①②③），④ 保留本地（推荐）"), SelectItem("custom", "按下方自定义序号裁决"), SelectItem("defer", "暂缓晋升，保留在个人暂存账本")], "选择批量策略", null, $batchAction))
+destField = FormControl("默认去向", Select("defaultDest", [SelectItem("skill", "优先沉淀至 ~/.agent-rsi/skills/ 并记录血缘"), SelectItem("rule", "写入 ~/.agent-rsi/rules/personal.md 个人协作规矩"), SelectItem("inbox", "仅入个人 ~/.agent-rsi/learning/observations.jsonl")], "默认晋升去向", null, $defaultDest))
 idsField = FormControl("自定义指令", Input("customIds", "可选：输入精确指令，例如 沉淀 1,2; 仅本地 4", "text", null, $customIds))
 commitActions = Buttons([
   Button("确认复盘裁决并生成回执", @ToAssistant("执行 RSI 批量复盘裁决", { batchAction: $batchAction, defaultDest: $defaultDest, customIds: $customIds }), "primary")

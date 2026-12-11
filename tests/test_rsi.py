@@ -1,8 +1,9 @@
-"""Unit tests for scripts/rsi.py (AgentRSI 2.0 CLI)."""
+"""Unit tests for scripts/rsi.py (AgentRSI 2.1 CLI & Site Integrity)."""
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -21,7 +23,7 @@ import rsi  # noqa: E402
 def run_cli(argv: list[str], env_override: dict[str, str] | None = None) -> tuple[int, str, str]:
     stdout = io.StringIO()
     stderr = io.StringIO()
-    old_env = {}
+    old_env: dict[str, str | None] = {}
     if env_override:
         for k, v in env_override.items():
             old_env[k] = os.environ.get(k)
@@ -49,11 +51,23 @@ def clone_repo_subset(dest: Path) -> Path:
                 dest / folder,
                 ignore=shutil.ignore_patterns("*.local.*"),
             )
-    for fname in ("AGENTS.md", "README.md", ".gitignore"):
+    for fname in ("AGENTS.md", "README.md", "INSTALL.md", ".gitignore"):
         src_file = REPO_ROOT / fname
         if src_file.exists():
             shutil.copy2(src_file, dest / fname)
     return dest
+
+
+def snapshot_tree(root: Path) -> dict[str, str]:
+    """Return {posix_relpath: sha256} for every file under root."""
+    snap: dict[str, str] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for fname in sorted(filenames):
+            fpath = Path(dirpath) / fname
+            rel = fpath.relative_to(root).as_posix()
+            snap[rel] = hashlib.sha256(fpath.read_bytes()).hexdigest()
+    return snap
 
 
 class TestAgentRSI(unittest.TestCase):
@@ -63,37 +77,130 @@ class TestAgentRSI(unittest.TestCase):
         self.assertEqual(report["errorCount"], 0)
         self.assertEqual(report["warningCount"], 0)
 
-    def test_render_consistency_and_idempotence(self) -> None:
+    def test_bootstrap_and_selftest_isolated_from_engine(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            repo = clone_repo_subset(Path(td) / "repo")
-            code, out, err = run_cli(["--root", str(repo), "render"])
-            self.assertEqual(code, 0, msg=err)
-            self.assertIn("27 observations", out)
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
 
-            inbox_1 = (repo / "learning" / "inbox.md").read_text(encoding="utf-8")
-            js_1 = (repo / "site" / "ledger-data.js").read_text(encoding="utf-8")
-            self.assertIn("window.AGENT_RSI_DATA = ", js_1)
+            before = snapshot_tree(engine)
 
-            # Parse JS JSON payload cleanly
-            payload_str = js_1.split("window.AGENT_RSI_DATA = ", 1)[1].rstrip().rstrip(";")
-            payload = json.loads(payload_str)
-            self.assertEqual(payload["stats"]["total"], 27)
-            self.assertEqual(len(payload["observations"]), 27)
-            self.assertEqual(len(payload["skills"]), 3)
+            # Dry-run must not create rsi_home or touch engine
+            code_dry, out_dry, err_dry = run_cli(
+                ["--root", str(engine), "bootstrap", "--home", str(fake_home), "--dry-run"]
+            )
+            self.assertEqual(code_dry, 0, msg=err_dry)
+            self.assertIn("DRY-RUN", out_dry)
+            self.assertFalse(rsi_home.exists())
+            self.assertEqual(before, snapshot_tree(engine))
 
-            # Second render must be byte-for-byte identical
-            code2, _, err2 = run_cli(["--root", str(repo), "render"])
-            self.assertEqual(code2, 0, msg=err2)
-            self.assertEqual(inbox_1, (repo / "learning" / "inbox.md").read_text(encoding="utf-8"))
-            self.assertEqual(js_1, (repo / "site" / "ledger-data.js").read_text(encoding="utf-8"))
+            # Real bootstrap
+            code_b, _, err_b = run_cli(
+                ["--root", str(engine), "bootstrap", "--home", str(fake_home)]
+            )
+            self.assertEqual(code_b, 0, msg=err_b)
 
-    def test_add_bump_promote_lifecycle(self) -> None:
+            # Verify personal space structure
+            self.assertTrue((rsi_home / "config.json").exists())
+            self.assertTrue((rsi_home / ".gitignore").exists())
+            self.assertTrue((rsi_home / "README.md").exists())
+            self.assertTrue((rsi_home / "rules" / "personal.md").exists())
+            self.assertTrue((rsi_home / "learning" / "staged.jsonl").exists())
+            self.assertTrue((rsi_home / "learning" / "observations.jsonl").exists())
+            self.assertTrue((rsi_home / "learning" / "inbox.md").exists())
+            self.assertTrue((rsi_home / "skills").is_dir())
+            self.assertTrue((rsi_home / "sandboxes").is_dir())
+
+            # Selftest JSON must pass 6/6
+            code_s, out_s, err_s = run_cli(
+                ["--root", str(engine), "selftest", "--home", str(fake_home), "--json"]
+            )
+            self.assertEqual(code_s, 0, msg=f"stderr={err_s}\nstdout={out_s}")
+            report = json.loads(out_s)
+            self.assertTrue(report["ok"], msg=report)
+            self.assertEqual(report["passed"], 6)
+            self.assertEqual(report["total"], 6)
+
+            # Engine repo must remain 100% untouched byte-for-byte
+            self.assertEqual(before, snapshot_tree(engine))
+
+    def test_engine_nested_inside_rsi_home_allowed_but_reverse_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            repo = clone_repo_subset(Path(td) / "repo")
-            code, out, err = run_cli(
+            base = Path(td)
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+            nested_engine = clone_repo_subset(rsi_home / "engine")
+            before = snapshot_tree(nested_engine)
+
+            # Standard user layout: engine = ~/.agent-rsi/engine, rsi_home = ~/.agent-rsi
+            code_b, _, err_b = run_cli(
+                ["--root", str(nested_engine), "bootstrap", "--home", str(fake_home)]
+            )
+            self.assertEqual(code_b, 0, msg=err_b)
+
+            code_s, out_s, err_s = run_cli(
+                ["--root", str(nested_engine), "selftest", "--home", str(fake_home), "--json"]
+            )
+            self.assertEqual(code_s, 0, msg=f"stderr={err_s}\nstdout={out_s}")
+            self.assertEqual(json.loads(out_s)["passed"], 6)
+            self.assertEqual(before, snapshot_tree(nested_engine))
+
+            # Reverse layout (FORBIDDEN): rsi_home inside engine
+            bad_rsi_home = nested_engine / "my-rsi"
+            code_bad_b, _, err_bad_b = run_cli(
                 [
                     "--root",
-                    str(repo),
+                    str(nested_engine),
+                    "--rsi-home",
+                    str(bad_rsi_home),
+                    "bootstrap",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertNotEqual(code_bad_b, 0)
+            self.assertIn("隔离边界", err_bad_b)
+            self.assertFalse(bad_rsi_home.exists())
+
+            code_bad_s, out_bad_s, _ = run_cli(
+                [
+                    "--root",
+                    str(nested_engine),
+                    "--rsi-home",
+                    str(bad_rsi_home),
+                    "selftest",
+                    "--home",
+                    str(fake_home),
+                    "--json",
+                ]
+            )
+            self.assertNotEqual(code_bad_s, 0)
+            bad_report = json.loads(out_bad_s)
+            self.assertFalse(bad_report["ok"])
+            iso_check = next(c for c in bad_report["checks"] if c["name"] == "isolation_boundary")
+            self.assertFalse(iso_check["ok"])
+            self.assertFalse(bad_rsi_home.exists())
+            self.assertEqual(before, snapshot_tree(nested_engine))
+
+    def test_daily_add_promote_dashboard_render_ui_write_only_to_rsi_home(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+            before = snapshot_tree(engine)
+
+            # 1. add
+            code, _, err = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
                     "add",
                     "--category",
                     "编码与审查",
@@ -110,56 +217,366 @@ class TestAgentRSI(unittest.TestCase):
                 ]
             )
             self.assertEqual(code, 0, msg=err)
-            local_rows = rsi.read_jsonl(repo / "learning" / "ledger.local.jsonl")
-            self.assertEqual(len(local_rows), 1)
-            obs_id = local_rows[0]["id"]
-            self.assertEqual(local_rows[0]["status"], "observed")
-            self.assertEqual(local_rows[0]["hit_count"], 1)
-            self.assertEqual(local_rows[0]["private_refs"], ["internal-note-only"])
+            staged_rows = rsi.read_jsonl(rsi_home / "learning" / "staged.jsonl")
+            self.assertEqual(len(staged_rows), 1)
+            obs_id = staged_rows[0]["id"]
+            self.assertEqual(staged_rows[0]["status"], "observed")
+            self.assertEqual(staged_rows[0]["hit_count"], 1)
+            self.assertEqual(staged_rows[0]["private_refs"], ["internal-note-only"])
 
-            # Bump hit_count -> recurring
-            code, _, err = run_cli(["--root", str(repo), "add", "--bump", obs_id])
+            # 2. add --bump
+            code, _, err = run_cli(
+                ["--root", str(engine), "--rsi-home", str(rsi_home), "add", "--bump", obs_id]
+            )
             self.assertEqual(code, 0, msg=err)
-            local_rows = rsi.read_jsonl(repo / "learning" / "ledger.local.jsonl")
-            self.assertEqual(local_rows[0]["hit_count"], 2)
-            self.assertEqual(local_rows[0]["status"], "recurring")
-            self.assertEqual(local_rows[0]["status_label"], "重复观察")
+            staged_rows = rsi.read_jsonl(rsi_home / "learning" / "staged.jsonl")
+            self.assertEqual(staged_rows[0]["hit_count"], 2)
+            self.assertEqual(staged_rows[0]["status"], "recurring")
+            self.assertEqual(staged_rows[0]["status_label"], "重复观察")
 
-            # Promote into public ledger -> strips private_refs & re-renders
+            # 3. promote (into rsi_home/learning/observations.jsonl + inbox.md)
             code, _, err = run_cli(
                 [
                     "--root",
-                    str(repo),
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
                     "promote",
                     obs_id,
                     "--status",
                     "promoted",
                     "--promoted-to",
-                    "skills/rsi-steward/SKILL.md",
+                    "rules/personal.md",
                 ]
             )
             self.assertEqual(code, 0, msg=err)
-            public_rows = rsi.read_jsonl(repo / "learning" / "observations.jsonl")
-            promoted = next(r for r in public_rows if r["id"] == obs_id)
-            self.assertEqual(promoted["status"], "promoted")
-            self.assertEqual(promoted["promoted_to"], "skills/rsi-steward/SKILL.md")
-            self.assertNotIn("private_refs", promoted)
+            confirmed_rows = rsi.read_jsonl(rsi_home / "learning" / "observations.jsonl")
+            self.assertEqual(len(confirmed_rows), 1)
+            self.assertEqual(confirmed_rows[0]["status"], "promoted")
+            self.assertEqual(confirmed_rows[0]["promoted_to"], "rules/personal.md")
+            self.assertNotIn("private_refs", confirmed_rows[0])
             self.assertIn(
                 "多页签切换时未重置局部筛选状态",
-                (repo / "learning" / "inbox.md").read_text(encoding="utf-8"),
+                (rsi_home / "learning" / "inbox.md").read_text(encoding="utf-8"),
             )
 
-            # Doctor must still pass on the mutated temp repo
-            self.assertTrue(rsi.run_doctor(repo)["ok"])
+            # 4. dashboard (default output rsi_home/learning/dashboard.html)
+            code, _, err = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "dashboard",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code, 0, msg=err)
+            self.assertTrue((rsi_home / "learning" / "dashboard.html").exists())
+
+            # 5. render-ui using template name -> default rsi_home/sandboxes/<stem>.html
+            code, _, err = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "render-ui",
+                    "architecture-tradeoff.oui",
+                ]
+            )
+            self.assertEqual(code, 0, msg=err)
+            sandbox_html = rsi_home / "sandboxes" / "architecture-tradeoff.html"
+            self.assertTrue(sandbox_html.exists())
+            self.assertIn("拍板回执栏", sandbox_html.read_text(encoding="utf-8"))
+
+            # Engine repo must remain 100% untouched byte-for-byte!
+            self.assertEqual(before, snapshot_tree(engine))
+
+    def test_personal_skills_and_personal_rules_synced_across_agents(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+
+            # Add personal custom skill
+            custom_skill = rsi_home / "skills" / "my-workflow" / "SKILL.md"
+            custom_skill.parent.mkdir(parents=True, exist_ok=True)
+            custom_skill.write_text(
+                "---\nname: my-workflow\ndescription: Personal custom workflow skill.\n---\n\n# My Workflow\n",
+                encoding="utf-8",
+            )
+
+            # Add custom personal rule
+            personal_rule = rsi_home / "rules" / "personal.md"
+            personal_rule.parent.mkdir(parents=True, exist_ok=True)
+            custom_rule_line = "- 个人专属规则：接口变更前必须先补充兼容说明。"
+            personal_rule.write_text(
+                f"<!-- comment header -->\n\n{custom_rule_line}\n",
+                encoding="utf-8",
+            )
+
+            # Pre-populate outside user rules that must stay intact
+            codex_md = fake_home / ".codex" / "AGENTS.md"
+            codex_md.parent.mkdir(parents=True, exist_ok=True)
+            codex_md.write_text("# Codex Outside Rule\n\n- Keep codex outside rule.\n", encoding="utf-8")
+
+            claude_md = fake_home / ".claude" / "CLAUDE.md"
+            claude_md.parent.mkdir(parents=True, exist_ok=True)
+            claude_md.write_text("# Claude Outside Rule\n\n- Keep claude outside rule.\n", encoding="utf-8")
+
+            # Run sync across agy, codex, claude
+            code, _, err = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "sync",
+                    "--agents",
+                    "agy,codex,claude",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code, 0, msg=err)
+
+            # Verify personal skill is mounted across all three clients
+            for link_path in (
+                fake_home / ".agents" / "skills" / "my-workflow",
+                fake_home / ".claude" / "skills" / "my-workflow",
+                fake_home / ".gemini" / "config" / "skills" / "my-workflow",
+            ):
+                self.assertTrue(rsi.is_link_or_junction(link_path), msg=str(link_path))
+                self.assertTrue(
+                    rsi.same_resolved_path(link_path, rsi_home / "skills" / "my-workflow"),
+                    msg=str(link_path),
+                )
+
+            # Verify custom rule appears inside fenced block & outside user rules preserved
+            codex_after = codex_md.read_text(encoding="utf-8")
+            self.assertIn("Keep codex outside rule.", codex_after)
+            self.assertIn(custom_rule_line, codex_after)
+            self.assertIn(rsi.FENCE_BEGIN, codex_after)
+            self.assertIn(rsi.FENCE_END, codex_after)
+
+            claude_after = claude_md.read_text(encoding="utf-8")
+            self.assertIn("Keep claude outside rule.", claude_after)
+            self.assertIn(custom_rule_line, claude_after)
+
+            gemini_md = fake_home / ".gemini" / "config" / "GEMINI.md"
+            self.assertTrue(gemini_md.exists())
+            self.assertIn(custom_rule_line, gemini_md.read_text(encoding="utf-8"))
+
+            diag = rsi.diagnose_agents(engine, fake_home, rsi_home)
+            for ag in ("agy", "codex", "claude"):
+                self.assertEqual(diag[ag]["state"], "installed", msg=f"{ag}: {diag[ag]}")
+
+    def test_publish_upstreams_desensitized_entry_and_blocks_leaks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            rsi_home = base / "personal-rsi"
+
+            # Add + promote a clean personal observation
+            code_a, _, err_a = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "add",
+                    "--category",
+                    "协作与输出",
+                    "--signal",
+                    "decision",
+                    "--scenario",
+                    "引擎仓与个人空间分离后可无冲突升级。",
+                    "--action",
+                    "日常数据统一写入独立个人空间，仅在显式上游发布时写入引擎仓。",
+                ]
+            )
+            self.assertEqual(code_a, 0, msg=err_a)
+            clean_id = rsi.read_jsonl(rsi_home / "learning" / "staged.jsonl")[0]["id"]
+            code_p, _, err_p = run_cli(
+                ["--root", str(engine), "--rsi-home", str(rsi_home), "promote", clean_id]
+            )
+            self.assertEqual(code_p, 0, msg=err_p)
+
+            # Without --yes -> preview only, must refuse without editing engine
+            before = snapshot_tree(engine)
+            code_no, out_no, _ = run_cli(
+                ["--root", str(engine), "--rsi-home", str(rsi_home), "publish", clean_id]
+            )
+            self.assertNotEqual(code_no, 0)
+            self.assertIn("--yes", out_no)
+            self.assertEqual(before, snapshot_tree(engine))
+
+            # With --yes -> upstream into engine + re-render inbox.md & site/ledger-data.js
+            code_yes, _, err_yes = run_cli(
+                ["--root", str(engine), "--rsi-home", str(rsi_home), "publish", clean_id, "--yes"]
+            )
+            self.assertEqual(code_yes, 0, msg=err_yes)
+            eng_rows = rsi.read_jsonl(engine / "learning" / "observations.jsonl")
+            self.assertTrue(any(r["id"] == clean_id for r in eng_rows))
+            self.assertIn(
+                "引擎仓与个人空间分离后可无冲突升级",
+                (engine / "learning" / "inbox.md").read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                clean_id,
+                (engine / "site" / "ledger-data.js").read_text(encoding="utf-8"),
+            )
+            self.assertTrue(rsi.run_doctor(engine)["ok"])
+
+            # Inject a leaky observation into personal observations.jsonl (assembled dynamically)
+            synth_ticket = "ACME" + "-" + "777"
+            synth_ip = "192." + "168." + "2.15"
+            synth_path = "C:" + "\\Users\\" + "bob\\secret"
+            leak_id = "OBS-20261211-99"
+            pers_obs = rsi.read_jsonl(rsi_home / "learning" / "observations.jsonl")
+            pers_obs.append(
+                {
+                    "id": leak_id,
+                    "date": "2026-12-11",
+                    "category": "排障与验证",
+                    "signal_type": "blindspot",
+                    "scenario": f"排查 {synth_ticket} 在 {synth_ip} 与 {synth_path} 时发现异常。",
+                    "action": "清理本地缓存后重试。",
+                    "status": "confirmed",
+                    "status_label": "已确认",
+                    "hit_count": 1,
+                    "promoted_to": None,
+                    "visibility": "public",
+                }
+            )
+            rsi.write_jsonl(rsi_home / "learning" / "observations.jsonl", pers_obs)
+
+            snap_after_clean = snapshot_tree(engine)
+            code_leak, _, err_leak = run_cli(
+                ["--root", str(engine), "--rsi-home", str(rsi_home), "publish", leak_id, "--yes"]
+            )
+            self.assertNotEqual(code_leak, 0)
+            self.assertIn("ticket_key", err_leak)
+            self.assertIn("private_ip", err_leak)
+            self.assertIn("local_path", err_leak)
+            self.assertEqual(snap_after_clean, snapshot_tree(engine))
+
+    def test_site_customer_copy_free_of_jargon_and_assets_intact(self) -> None:
+        site_dir = REPO_ROOT / "site"
+        index_html = (site_dir / "index.html").read_text(encoding="utf-8")
+        app_js = (site_dir / "app.js").read_text(encoding="utf-8")
+
+        # Old stylesheet must be removed; new visual assets must exist
+        self.assertFalse((site_dir / "styles.css").exists())
+        for req in (
+            "site.css",
+            "theme.js",
+            "field.js",
+            "grain.svg",
+            "fonts/BricolageGrotesque-latin.woff2",
+            "fonts/JetBrainsMono-latin.woff2",
+        ):
+            self.assertTrue((site_dir / req).exists(), msg=f"Missing site asset: {req}")
+
+        # All 20 client icons referenced in app.js must exist in site/icons/
+        icons = re.findall(r"icon:\s*'([^']+)'", app_js)
+        self.assertEqual(len(icons), 20, msg=f"Expected 20 clients in site/app.js, got {len(icons)}")
+        for icon_name in icons:
+            icon_file = site_dir / "icons" / f"{icon_name}.svg"
+            self.assertTrue(icon_file.exists(), msg=f"Missing client icon: {icon_file}")
+
+        # Forbidden internal jargon must not appear anywhere in customer-facing site HTML/JS
+        forbidden = (
+            "五层微内核",
+            "五层架构",
+            "四不用",
+            "三才用",
+            "三保险",
+            "90/10",
+            "四向分流",
+            "四要素",
+            "五要素",
+            "三级确认",
+            "split-brain",
+            "JSONL",
+            "L1",
+            "L2",
+            "L3",
+            "24 KB",
+            "120 行",
+            "6 项",
+            "6/6",
+            "6 / 6",
+            "幕一",
+            "幕二",
+            "幕三",
+            "STEP 0",
+        )
+        for term in forbidden:
+            self.assertNotIn(term, index_html, msg=f"Forbidden jargon '{term}' in site/index.html")
+            self.assertNotIn(term, app_js, msg=f"Forbidden jargon '{term}' in site/app.js")
+
+        # OCR JS standard: no `var` declarations across site scripts
+        for js_name in ("theme.js", "field.js", "app.js"):
+            js_text = (site_dir / js_name).read_text(encoding="utf-8")
+            self.assertIsNone(
+                re.search(r"\bvar\s+", js_text),
+                msg=f"Disallowed `var` declaration found in site/{js_name}",
+            )
+
+        # All 5 plugin manifests must carry version 2.1.0
+        for manifest_rel in (
+            "plugin.json",
+            ".codex-plugin/plugin.json",
+            ".antigravity-plugin/plugin.json",
+            ".claude-plugin/plugin.json",
+            ".cursor-plugin/plugin.json",
+        ):
+            manifest = json.loads((REPO_ROOT / manifest_rel).read_text(encoding="utf-8"))
+            self.assertEqual(
+                manifest.get("version"),
+                "2.1.0",
+                msg=f"{manifest_rel} expected version 2.1.0, got {manifest.get('version')}",
+            )
+
+    def test_render_engine_consistency_and_idempotence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = clone_repo_subset(Path(td) / "repo")
+            code, out, err = run_cli(["--root", str(repo), "render", "--engine"])
+            self.assertEqual(code, 0, msg=err)
+            self.assertIn("27 observations", out)
+
+            inbox_1 = (repo / "learning" / "inbox.md").read_text(encoding="utf-8")
+            js_1 = (repo / "site" / "ledger-data.js").read_text(encoding="utf-8")
+            self.assertIn("window.AGENT_RSI_DATA = ", js_1)
+
+            payload_str = js_1.split("window.AGENT_RSI_DATA = ", 1)[1].rstrip().rstrip(";")
+            payload = json.loads(payload_str)
+            self.assertEqual(payload["stats"]["total"], 27)
+            self.assertEqual(len(payload["observations"]), 27)
+            self.assertEqual(len(payload["skills"]), 3)
+
+            code2, _, err2 = run_cli(["--root", str(repo), "render", "--engine"])
+            self.assertEqual(code2, 0, msg=err2)
+            self.assertEqual(inbox_1, (repo / "learning" / "inbox.md").read_text(encoding="utf-8"))
+            self.assertEqual(js_1, (repo / "site" / "ledger-data.js").read_text(encoding="utf-8"))
 
     def test_promote_blocks_sensitive_leak(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            repo = clone_repo_subset(Path(td) / "repo")
+            base = Path(td)
+            repo = clone_repo_subset(base / "repo")
+            rsi_home = base / "rsi-home"
             synthetic_ticket = "ACME" + "-" + "404"
             code, _, _ = run_cli(
                 [
                     "--root",
                     str(repo),
+                    "--rsi-home",
+                    str(rsi_home),
                     "add",
                     "--category",
                     "排障与验证",
@@ -172,15 +589,16 @@ class TestAgentRSI(unittest.TestCase):
                 ]
             )
             self.assertEqual(code, 0)
-            obs_id = rsi.read_jsonl(repo / "learning" / "ledger.local.jsonl")[0]["id"]
-            code_p, _, err_p = run_cli(["--root", str(repo), "promote", obs_id])
+            obs_id = rsi.read_jsonl(rsi_home / "learning" / "staged.jsonl")[0]["id"]
+            code_p, _, err_p = run_cli(
+                ["--root", str(repo), "--rsi-home", str(rsi_home), "promote", obs_id]
+            )
             self.assertNotEqual(code_p, 0)
             self.assertIn("ticket_key", err_p)
 
     def test_doctor_catches_synthetic_leaks_and_oversized_skill(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = clone_repo_subset(Path(td) / "repo")
-            # Dynamically assemble synthetic leak fixtures so this test file stays 100% clean
             win_path = "C:" + "\\Users\\" + "alice\\workspace"
             posix_path = "/Users/" + "alice/project"
             priv_ip = "192." + "168." + "10.25"
@@ -205,7 +623,6 @@ class TestAgentRSI(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Create an oversized SKILL.md (> 150 lines)
             bad_skill = repo / "skills" / "oversized-demo" / "SKILL.md"
             bad_skill.parent.mkdir(parents=True, exist_ok=True)
             bad_skill.write_text(
@@ -236,7 +653,7 @@ class TestAgentRSI(unittest.TestCase):
             out_dir = Path(td)
             for tpl in templates:
                 out_html = out_dir / f"{tpl.stem}.html"
-                code, out, err = run_cli(
+                code, _, err = run_cli(
                     ["render-ui", str(tpl), "--out", str(out_html), "--title", tpl.stem]
                 )
                 self.assertEqual(code, 0, msg=f"{tpl.name}: {err}")
@@ -252,10 +669,18 @@ class TestAgentRSI(unittest.TestCase):
                 self.assertIn("position: fixed;", content)
 
                 tpl_src = tpl.read_text(encoding="utf-8")
-                for comp in ("CardHeader(", "TabItem(", "Col(", "StepsItem(", "Form(", "FormControl(", "Buttons(", "SelectItem("):
+                for comp in (
+                    "CardHeader(",
+                    "TabItem(",
+                    "Col(",
+                    "StepsItem(",
+                    "Form(",
+                    "FormControl(",
+                    "Buttons(",
+                    "SelectItem(",
+                ):
                     self.assertIn(comp, tpl_src, msg=f"{tpl.name} missing {comp}")
 
-            # Test --orca scratch dir output: unique <stem>-<6hex>.html & orca-chat-visuals frame CSS
             scratch_dir = out_dir / "orca-scratch"
             scratch_dir.mkdir()
             code_o, out_o, err_o = run_cli(
@@ -263,7 +688,10 @@ class TestAgentRSI(unittest.TestCase):
                 env_override={"ORCA_CHAT_SCRATCH_DIR": str(scratch_dir)},
             )
             self.assertEqual(code_o, 0, msg=err_o)
-            m1 = re.search(r'::orca-visual\{file="(architecture-tradeoff-[0-9a-f]{6}\.html)" title="架构沙盘"\}', out_o)
+            m1 = re.search(
+                r'::orca-visual\{file="(architecture-tradeoff-[0-9a-f]{6}\.html)" title="架构沙盘"\}',
+                out_o,
+            )
             self.assertIsNotNone(m1, msg=f"Unexpected orca tag output: {out_o}")
             orca_file_1 = scratch_dir / m1.group(1)
             self.assertTrue(orca_file_1.exists())
@@ -273,35 +701,44 @@ class TestAgentRSI(unittest.TestCase):
             self.assertIn("position: static; margin-top: 12px;", orca_html)
             self.assertNotIn("position: fixed; left: 0; right: 0; bottom: 0;", orca_html)
 
-            # Second --orca render in the same scratch dir must NOT overwrite the first visual
             code_o2, out_o2, err_o2 = run_cli(
                 ["render-ui", str(templates[0]), "--orca", "--title", "架构沙盘"],
                 env_override={"ORCA_CHAT_SCRATCH_DIR": str(scratch_dir)},
             )
             self.assertEqual(code_o2, 0, msg=err_o2)
-            m2 = re.search(r'::orca-visual\{file="(architecture-tradeoff-[0-9a-f]{6}\.html)" title="架构沙盘"\}', out_o2)
+            m2 = re.search(
+                r'::orca-visual\{file="(architecture-tradeoff-[0-9a-f]{6}\.html)" title="架构沙盘"\}',
+                out_o2,
+            )
             self.assertIsNotNone(m2, msg=f"Unexpected second orca tag output: {out_o2}")
             self.assertNotEqual(m1.group(1), m2.group(1))
             self.assertTrue(orca_file_1.exists())
             self.assertTrue((scratch_dir / m2.group(1)).exists())
 
-            # Invalid .oui must fail cleanly
             bad_oui = out_dir / "broken.oui"
             bad_oui.write_text('root = Card([CardHeader("unclosed"\n', encoding="utf-8")
-            code_b, _, err_b = run_cli(["render-ui", str(bad_oui), "--out", str(out_dir / "bad.html")])
+            code_b, _, err_b = run_cli(
+                ["render-ui", str(bad_oui), "--out", str(out_dir / "bad.html")]
+            )
             self.assertNotEqual(code_b, 0)
             self.assertIn("syntax validation failed", err_b)
 
-    def test_dashboard_generates_local_html(self) -> None:
+    def test_dashboard_generates_local_html_with_xss_escaping(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            repo = clone_repo_subset(Path(td) / "repo")
-            # Stage a local observation with XSS payload & generic angle brackets
+            base = Path(td)
+            repo = clone_repo_subset(base / "repo")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+
             xss_scenario = '处理 Promise<Result> 时触发 <script>alert("xss")</script> 注入。'
             xss_action = '渲染前对 <img src=x onerror=alert(1)> 与 Promise<Result> 做 HTML 转义。'
             code_add, _, err_add = run_cli(
                 [
                     "--root",
                     str(repo),
+                    "--rsi-home",
+                    str(rsi_home),
                     "add",
                     "--category",
                     "编码与审查",
@@ -315,14 +752,24 @@ class TestAgentRSI(unittest.TestCase):
             )
             self.assertEqual(code_add, 0, msg=err_add)
 
-            out_html = Path(td) / "dash.local.html"
-            code, _, err = run_cli(["--root", str(repo), "dashboard", "--out", str(out_html)])
+            out_html = base / "dash.local.html"
+            code, _, err = run_cli(
+                [
+                    "--root",
+                    str(repo),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "dashboard",
+                    "--home",
+                    str(fake_home),
+                    "--out",
+                    str(out_html),
+                ]
+            )
             self.assertEqual(code, 0, msg=err)
             self.assertTrue(out_html.exists())
             text = out_html.read_text(encoding="utf-8")
             self.assertIn("AgentRSI 本地复盘与健康看板", text)
-            self.assertIn("OBS-20261211-01", text)
-            # Must never emit unescaped <script>alert or raw HTML tags in payload or rendering
             self.assertNotIn("<script>alert", text)
             self.assertNotIn("<img src=x", text)
             self.assertIn("function esc(val)", text)
@@ -330,7 +777,6 @@ class TestAgentRSI(unittest.TestCase):
             self.assertIn("esc(c.action)", text)
             self.assertIn("esc(o.scenario)", text)
             self.assertIn("esc(o.action)", text)
-            # Embedded JSON must still decode back to the exact original strings
             m_data = re.search(
                 r'<script id="dash-data" type="application/json">(.*?)</script>',
                 text,
@@ -349,7 +795,6 @@ class TestAgentRSI(unittest.TestCase):
             fake_home = base / "home"
             fake_home.mkdir()
 
-            # Pre-populate existing AGY config.json (must preserve unrelated keys!)
             agy_cfg = fake_home / ".gemini" / "config" / "config.json"
             agy_cfg.parent.mkdir(parents=True, exist_ok=True)
             agy_cfg.write_text(
@@ -357,7 +802,6 @@ class TestAgentRSI(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Pre-populate Codex AGENTS.md with user private rules + legacy middle section + trailing section
             codex_md = fake_home / ".codex" / "AGENTS.md"
             codex_md.parent.mkdir(parents=True, exist_ok=True)
             codex_md.write_text(
@@ -367,16 +811,12 @@ class TestAgentRSI(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Create a split-brain skill link pointing to stale_clone
             stale_skill_link = fake_home / ".agents" / "skills" / "jira-issue-delivery"
             rsi.create_dir_link(
                 stale_skill_link, stale_clone / "skills" / "jira-issue-delivery"
             )
-
-            # Also create ~/.cursor so cursor gets linked automatically
             (fake_home / ".cursor").mkdir()
 
-            # Dry-run first must NOT mutate config or links
             code_dry, out_dry, err_dry = run_cli(
                 ["--root", str(repo), "sync", "--home", str(fake_home), "--dry-run"]
             )
@@ -388,13 +828,11 @@ class TestAgentRSI(unittest.TestCase):
                 )
             )
 
-            # Real sync into hermetic fake_home
             code, _, err = run_cli(
                 ["--root", str(repo), "sync", "--home", str(fake_home)]
             )
             self.assertEqual(code, 0, msg=err)
 
-            # Verify AGY plugin link + preserved config.json
             agy_link = fake_home / ".gemini" / "config" / "plugins" / "agent-toolbox"
             self.assertTrue(rsi.is_link_or_junction(agy_link))
             self.assertTrue(rsi.same_resolved_path(agy_link, repo))
@@ -403,7 +841,6 @@ class TestAgentRSI(unittest.TestCase):
             self.assertTrue(merged_cfg["plugins"]["other-plugin"]["enabled"])
             self.assertTrue(merged_cfg["plugins"]["agent-toolbox"]["enabled"])
 
-            # Verify Codex split-brain repointed + private rules preserved + legacy replaced
             self.assertTrue(
                 rsi.same_resolved_path(
                     stale_skill_link, repo / "skills" / "jira-issue-delivery"
@@ -423,7 +860,6 @@ class TestAgentRSI(unittest.TestCase):
             self.assertIn(rsi.FENCE_BEGIN, codex_after)
             self.assertIn(rsi.FENCE_END, codex_after)
 
-            # Verify Claude Code skill links + CLAUDE.md
             claude_md = fake_home / ".claude" / "CLAUDE.md"
             self.assertTrue(claude_md.exists())
             self.assertIn(rsi.FENCE_BEGIN, claude_md.read_text(encoding="utf-8"))
@@ -434,25 +870,275 @@ class TestAgentRSI(unittest.TestCase):
                 )
             )
 
-            # Verify Cursor plugin mount
             cursor_link = fake_home / ".cursor" / "plugins" / "local" / "agent-toolbox"
             self.assertTrue(rsi.same_resolved_path(cursor_link, repo))
 
-            # Status against fake_home should now report installed for all 4 agents
             status = rsi.build_status_report(repo, fake_home)
             for agent in ("agy", "codex", "claude", "cursor"):
                 self.assertEqual(status["agents"][agent]["state"], "installed", msg=agent)
+
+    def test_sync_agy_and_cursor_auto_heal_stale_engine_skill_links(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "canonical-engine")
+            stale_clone = clone_repo_subset(base / "stale-engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+
+            # Bootstrap AGY & Cursor first
+            (fake_home / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
+            (fake_home / ".cursor").mkdir(parents=True, exist_ok=True)
+            code_b, _, err_b = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "bootstrap",
+                    "--agents",
+                    "agy,cursor",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code_b, 0, msg=err_b)
+
+            # Inject stale engine-skill symlinks/junctions into AGY, ~/.agents, and Cursor
+            stale_agy_skill = fake_home / ".gemini" / "config" / "skills" / "jira-issue-delivery"
+            stale_agents_skill = fake_home / ".agents" / "skills" / "jira-issue-delivery"
+            stale_cursor_skill = fake_home / ".cursor" / "skills" / "jira-issue-delivery"
+            stale_target = stale_clone / "skills" / "jira-issue-delivery"
+            for link_path in (stale_agy_skill, stale_agents_skill, stale_cursor_skill):
+                rsi.create_dir_link(link_path, stale_target)
+
+            diag_before = rsi.diagnose_agents(engine, fake_home, rsi_home)
+            self.assertEqual(diag_before["agy"]["state"], "split_brain")
+            self.assertEqual(diag_before["cursor"]["state"], "split_brain")
+
+            # Running sync --agents agy alone must heal both ~/.gemini/config/skills & ~/.agents/skills
+            code_agy, _, err_agy = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "sync",
+                    "--agents",
+                    "agy",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code_agy, 0, msg=err_agy)
+            canonical_skill = engine / "skills" / "jira-issue-delivery"
+            self.assertTrue(rsi.same_resolved_path(stale_agy_skill, canonical_skill))
+            self.assertTrue(rsi.same_resolved_path(stale_agents_skill, canonical_skill))
+            # Must NOT create duplicate links for untouched engine skills inside ~/.gemini/config/skills
+            self.assertFalse(
+                (fake_home / ".gemini" / "config" / "skills" / "rsi-steward").exists()
+            )
+            diag_mid = rsi.diagnose_agents(engine, fake_home, rsi_home)
+            self.assertEqual(diag_mid["agy"]["state"], "installed", msg=diag_mid["agy"])
+
+            # Running sync --agents cursor heals ~/.cursor/skills stale link too
+            code_cur, _, err_cur = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "sync",
+                    "--agents",
+                    "cursor",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code_cur, 0, msg=err_cur)
+            self.assertTrue(rsi.same_resolved_path(stale_cursor_skill, canonical_skill))
+            diag_after = rsi.diagnose_agents(engine, fake_home, rsi_home)
+            self.assertEqual(diag_after["cursor"]["state"], "installed", msg=diag_after["cursor"])
+
+            # End-to-end selftest must now pass 6/6
+            code_s, out_s, err_s = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "selftest",
+                    "--home",
+                    str(fake_home),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code_s, 0, msg=f"stderr={err_s}\nstdout={out_s}")
+            self.assertTrue(json.loads(out_s)["ok"])
+
+    def test_sync_agy_removes_deleted_personal_rule_from_gemini_md(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+
+            gemini_md = fake_home / ".gemini" / "config" / "GEMINI.md"
+            gemini_md.parent.mkdir(parents=True, exist_ok=True)
+            gemini_md.write_text("# User Custom Gemini Rule\n\n- Keep outside note.\n", encoding="utf-8")
+
+            personal_rule_path = rsi_home / "rules" / "personal.md"
+            personal_rule_path.parent.mkdir(parents=True, exist_ok=True)
+            custom_rule = "- 个人临时约定：接口变更先写回滚说明。"
+            personal_rule_path.write_text(f"{custom_rule}\n", encoding="utf-8")
+
+            code1, _, err1 = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "sync",
+                    "--agents",
+                    "agy",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code1, 0, msg=err1)
+            text1 = gemini_md.read_text(encoding="utf-8")
+            self.assertIn(custom_rule, text1)
+            self.assertIn("Keep outside note.", text1)
+
+            # Remove the last personal rule (leaving only comments) and re-sync
+            personal_rule_path.write_text("<!-- all personal rules removed -->\n", encoding="utf-8")
+            code2, _, err2 = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "sync",
+                    "--agents",
+                    "agy",
+                    "--home",
+                    str(fake_home),
+                ]
+            )
+            self.assertEqual(code2, 0, msg=err2)
+            text2 = gemini_md.read_text(encoding="utf-8")
+            self.assertNotIn(custom_rule, text2)
+            self.assertIn("Keep outside note.", text2)
+            self.assertIn(rsi.FENCE_BEGIN, text2)
+            self.assertIn(rsi.FENCE_END, text2)
+
+    def test_publish_rejects_path_traversal_and_rolls_back_failed_skill(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            rsi_home = base / "personal-rsi"
+            rsi_home.mkdir(parents=True, exist_ok=True)
+
+            # Plant an outside skill directory that traversal would otherwise hit
+            outside_skill = rsi_home / "outside" / "SKILL.md"
+            outside_skill.parent.mkdir(parents=True, exist_ok=True)
+            outside_skill.write_text(
+                "---\nname: outside\ndescription: Outside dir\n---\n\n# Outside\n",
+                encoding="utf-8",
+            )
+
+            before = snapshot_tree(engine)
+            for bad_target in ("../outside", "skills/../outside", ".hidden", "foo/bar"):
+                code_bad, _, err_bad = run_cli(
+                    [
+                        "--root",
+                        str(engine),
+                        "--rsi-home",
+                        str(rsi_home),
+                        "publish",
+                        bad_target,
+                        "--yes",
+                    ]
+                )
+                self.assertEqual(code_bad, 1, msg=f"target={bad_target} unexpectedly returned {code_bad}")
+                self.assertIn("invalid", err_bad.lower(), msg=f"target={bad_target} stderr={err_bad}")
+            self.assertEqual(before, snapshot_tree(engine))
+
+            # Create a valid personal skill and simulate doctor failure -> must roll back cleanly
+            new_skill = rsi_home / "skills" / "demo-rollback" / "SKILL.md"
+            new_skill.parent.mkdir(parents=True, exist_ok=True)
+            new_skill.write_text(
+                "---\nname: demo-rollback\ndescription: Valid personal skill.\n---\n\n# Demo\n",
+                encoding="utf-8",
+            )
+
+            fake_fail = {
+                "ok": False,
+                "scannedFiles": 1,
+                "errorCount": 1,
+                "warningCount": 0,
+                "errors": [
+                    {
+                        "kind": "skill_budget",
+                        "file": "skills/demo-rollback/SKILL.md",
+                        "message": "simulated doctor failure",
+                    }
+                ],
+                "warnings": [],
+            }
+            with mock.patch.object(rsi, "run_doctor", return_value=fake_fail):
+                code_rb, _, err_rb = run_cli(
+                    [
+                        "--root",
+                        str(engine),
+                        "--rsi-home",
+                        str(rsi_home),
+                        "publish",
+                        "demo-rollback",
+                        "--yes",
+                    ]
+                )
+            self.assertEqual(code_rb, 1)
+            self.assertIn("rolled back", err_rb)
+            self.assertFalse((engine / "skills" / "demo-rollback").exists())
+            self.assertEqual(before, snapshot_tree(engine))
+
+            # Also verify rollback when overwriting an existing engine skill
+            override_skill = rsi_home / "skills" / "openui-workbench" / "SKILL.md"
+            override_skill.parent.mkdir(parents=True, exist_ok=True)
+            override_skill.write_text(
+                "---\nname: openui-workbench\ndescription: Overridden skill.\n---\n\n# Changed\n",
+                encoding="utf-8",
+            )
+            (rsi_home / "skills" / "openui-workbench" / "extra.md").write_text(
+                "# Extra file\n", encoding="utf-8"
+            )
+            with mock.patch.object(rsi, "run_doctor", return_value=fake_fail):
+                code_rb2, _, err_rb2 = run_cli(
+                    [
+                        "--root",
+                        str(engine),
+                        "--rsi-home",
+                        str(rsi_home),
+                        "publish",
+                        "openui-workbench",
+                        "--yes",
+                    ]
+                )
+            self.assertEqual(code_rb2, 1)
+            self.assertIn("rolled back", err_rb2)
+            self.assertFalse((engine / "skills" / "openui-workbench" / "extra.md").exists())
+            self.assertEqual(before, snapshot_tree(engine))
 
     def test_init_fork_resets_temp_repo(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = clone_repo_subset(Path(td) / "forked")
             (repo / "learning" / "ledger.local.jsonl").write_text('{"id":"OBS-1"}\n', encoding="utf-8")
 
-            # Refuses without --yes
             code_no, _, _ = run_cli(["--root", str(repo), "init-fork"])
             self.assertNotEqual(code_no, 0)
 
-            # Resets with --yes
             code_yes, _, err_yes = run_cli(["--root", str(repo), "init-fork", "--yes"])
             self.assertEqual(code_yes, 0, msg=err_yes)
             rows = rsi.read_jsonl(repo / "learning" / "observations.jsonl")
@@ -479,7 +1165,6 @@ class TestAgentRSI(unittest.TestCase):
         self.assertNotIn("shell comment inside legacy block", merged)
         self.assertIn("## Another User Rule", merged)
         self.assertIn("Trailing item must stay.", merged)
-        # Second merge with fences present must remain idempotent
         self.assertEqual(rsi.merge_fenced_markdown(merged, block), merged)
 
     def test_parse_frontmatter_multiline_block_scalars(self) -> None:
@@ -524,8 +1209,10 @@ class TestAgentRSI(unittest.TestCase):
         self.assertIn("timeout-minutes: 10", pages_yml)
 
         install_ps1 = (REPO_ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
-        self.assertIn('--version', install_ps1)
-        self.assertIn('$LASTEXITCODE -eq 0', install_ps1)
+        self.assertIn("--version", install_ps1)
+        self.assertIn("$LASTEXITCODE -eq 0", install_ps1)
+        self.assertIn("bootstrap", install_ps1)
+        self.assertIn("selftest", install_ps1)
 
 
 if __name__ == "__main__":

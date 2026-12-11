@@ -1,7 +1,7 @@
 {
   "name": "agent-toolbox",
   "displayName": "AgentRSI · Agent Toolbox",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "个人递归自进化（AgentRSI）与跨 Agent 工具箱：规则基线、双层脱敏经验账本、受控 90/10 OpenUI 拍板沙盘与 Jira 工程交付工作流。",
   "author": {
     "name": "vayneluo",

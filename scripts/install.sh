@@ -4,7 +4,7 @@ set -eu
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 RSI_CLI="$SCRIPT_DIR/rsi.py"
 
-AGENTS="all"
+AGENTS="auto"
 DRY_RUN=""
 
 while [ "$#" -gt 0 ]; do
@@ -13,7 +13,7 @@ while [ "$#" -gt 0 ]; do
     --agents) AGENTS="${2:?missing value for --agents}"; shift 2 ;;
     --agents=*) AGENTS="${1#--agents=}"; shift ;;
     -h|--help)
-      printf 'Usage: %s [--dry-run] [--agents all|agy,codex,claude,cursor]\n' "$0"
+      printf 'Usage: %s [--dry-run] [--agents auto|all|agy,codex,claude,cursor]\n' "$0"
       exit 0
       ;;
     *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
@@ -29,5 +29,8 @@ else
   exit 1
 fi
 
-"$PY" "$RSI_CLI" sync --agents "$AGENTS" ${DRY_RUN:+$DRY_RUN}
+"$PY" "$RSI_CLI" bootstrap --agents "$AGENTS" ${DRY_RUN:+$DRY_RUN}
+if [ -z "$DRY_RUN" ]; then
+  "$PY" "$RSI_CLI" selftest
+fi
 "$PY" "$RSI_CLI" status

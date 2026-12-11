@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""AgentRSI (Agent Toolbox 2.0) cross-platform CLI.
+"""AgentRSI (Agent Toolbox 2.1) cross-platform CLI.
 
-Stdlib-only Python 3.10+ tooling for dual-layer RSI experience ledgers,
-privacy/budget auditing, zero-backend OpenUI sandbox rendering, local triage
-dashboards, and canonical multi-agent synchronization.
+Stdlib-only Python 3.10+ tooling with physical isolation between the read-only
+engine repo and the user's personal evolution space (~/.agent-rsi/), covering
+bootstrap, end-to-end selftest, dual-layer RSI ledgers, privacy/budget doctor,
+zero-backend OpenUI sandbox rendering, triage dashboard, and multi-agent sync.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import html as html_lib
+import io
 import json
 import os
 import re
@@ -35,11 +38,23 @@ STATUS_LABELS: dict[str, str] = {
     "archived": "已归档",
 }
 
+VERSION = "2.1.0"
+RSI_HOME_ENV = "AGENT_RSI_HOME"
 VALID_SIGNALS: tuple[str, ...] = ("correction", "decision", "blindspot", "ritual")
 RULE_BYTE_LIMIT = 24_000
 SKILL_SOFT_LINE_LIMIT = 120
 SKILL_HARD_LINE_LIMIT = 150
 STALE_DAYS = 30
+CORE_ENGINE_SKILLS: tuple[str, ...] = (
+    "rsi-steward",
+    "openui-workbench",
+    "jira-issue-delivery",
+)
+CORE_OUI_TEMPLATES: tuple[str, ...] = (
+    "architecture-tradeoff.oui",
+    "ui-refactor-sandbox.oui",
+    "rsi-batch-review.oui",
+)
 
 FENCE_BEGIN = "<!-- agent-toolbox:begin -->"
 FENCE_END = "<!-- agent-toolbox:end -->"
@@ -98,6 +113,62 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("secret-aws", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("secret-privkey", re.compile(r"-{5}BEGIN [A-Z ]*PRIVATE KEY-{5}")),
 )
+LEAK_KINDS: frozenset[str] = frozenset(
+    {
+        "ticket_key",
+        "local_path",
+        "private_ip",
+        "internal_host",
+        "tracked_local_file",
+    }
+    | {rule_id for rule_id, _ in SECRET_PATTERNS}
+)
+
+RSI_HOME_GITIGNORE = """# AgentRSI 个人进化空间默认忽略项
+engine/
+sandboxes/*.html
+learning/dashboard.html
+*.tmp
+.selftest-*
+.DS_Store
+Thumbs.db
+"""
+
+RSI_HOME_README = """# AgentRSI 个人进化空间（`~/.agent-rsi/`）
+
+本目录与只读的 `agent-toolbox` 开源引擎彻底隔离，专门保存仅属于你的个人协作偏好、日常经验与专属技能，不会污染开源引擎仓库或任何业务代码仓。
+
+## 目录分工
+
+- `rules/personal.md`：追加你的个人协作偏好，`bootstrap` / `sync` 时自动合并进已接入客户端的托管规则围栏。
+- `skills/<skill-name>/SKILL.md`：存放你新沉淀的个人专属技能，自动跨客户端挂载共享。
+- `learning/staged.jsonl`：日常任务中静默暂存的待确认观察，可保留私有排障线索。
+- `learning/observations.jsonl`：经你确认的个人经验台账；`learning/inbox.md` 与 `learning/dashboard.html` 为自动派生视图。
+- `sandboxes/`：`render-ui` 默认输出的离线交互拍板沙盘 HTML（已被 `.gitignore` 忽略）。
+- `config.json`：记录引擎路径与已装配客户端清单。
+
+## 可选：关联你自己的私有 Git 仓库跨电脑同步
+
+如需在多台电脑间同步个人偏好与技能，可将本目录初始化为**私有** Git 仓库（`engine/` 已被默认忽略）：
+
+```sh
+cd ~/.agent-rsi
+git init
+git add .
+git commit -m "chore: 初始化个人 AgentRSI 空间"
+git remote add origin <your-private-git-repo-url>
+git push -u origin main
+```
+"""
+
+RSI_HOME_PERSONAL_RULES = """<!-- AgentRSI 个人协作偏好（仅保留在本机 ~/.agent-rsi/rules/personal.md）
+在此注释下方追加你的个人规则，运行 bootstrap 或 sync 时会自动合并到各客户端的托管规则围栏中。
+
+示例：
+- 回复默认使用简洁中文，优先给出结论与验证命令。
+- 涉及接口或数据结构演进时，先确认历史数据兼容边界再动手。
+-->
+"""
 
 SKIP_DIRS: frozenset[str] = frozenset(
     {".git", "__pycache__", "node_modules", "dist", ".pytest_cache"}
@@ -133,6 +204,52 @@ def configure_stdio() -> None:
 
 def default_repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
+
+
+def norm_resolved_path(path: Path) -> Path:
+    return Path(os.path.normcase(os.path.realpath(path)))
+
+
+def is_same_or_subpath(child: Path, parent: Path) -> bool:
+    c = norm_resolved_path(child)
+    p = norm_resolved_path(parent)
+    return c == p or p in c.parents
+
+
+def validate_rsi_home(engine_root: Path, rsi_home: Path) -> str | None:
+    """Reject rsi_home located inside (or equal to) engine_root.
+
+    The reverse layout (engine_root nested inside rsi_home, e.g. ~/.agent-rsi/engine)
+    is the standard user installation layout and is explicitly allowed.
+    """
+    if is_same_or_subpath(rsi_home, engine_root):
+        return (
+            f"隔离边界校验失败：个人进化空间 rsi_home ({rsi_home}) 不能位于只读引擎目录 "
+            f"({engine_root}) 内部或与其重合，请使用 ~/.agent-rsi 等独立路径。"
+        )
+    return None
+
+
+def resolve_home_dir(args: argparse.Namespace) -> Path:
+    home_arg = getattr(args, "home", None)
+    if home_arg:
+        return Path(home_arg).expanduser().resolve()
+    return Path.home().resolve()
+
+
+def resolve_rsi_home(args: argparse.Namespace, home_dir: Path | None = None) -> Path:
+    cli_val = getattr(args, "rsi_home", None)
+    if cli_val:
+        return Path(cli_val).expanduser().resolve()
+    env_val = os.environ.get(RSI_HOME_ENV, "").strip()
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+    base_home = home_dir if home_dir is not None else resolve_home_dir(args)
+    return (base_home / ".agent-rsi").resolve()
+
+
+def strip_html_comments(text: str) -> str:
+    return re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL).strip()
 
 
 def read_text(path: Path) -> str:
@@ -392,10 +509,9 @@ def scan_text_for_leaks(text: str, source_label: str) -> list[dict[str, Any]]:
     return findings
 
 
-def collect_skills(
-    repo_root: Path, observations: list[dict[str, Any]]
+def collect_skills_from_dir(
+    skills_dir: Path, observations: list[dict[str, Any]], scope: str = "engine"
 ) -> list[dict[str, Any]]:
-    skills_dir = repo_root / "skills"
     if not skills_dir.exists():
         return []
     found: dict[str, dict[str, Any]] = {}
@@ -430,7 +546,7 @@ def collect_skills(
             if isinstance(obs.get("promoted_to"), str)
             and obs["promoted_to"].startswith(rel_dir)
         ]
-        found[child.name] = {
+        entry: dict[str, Any] = {
             "id": child.name,
             "name": meta.get("name", child.name),
             "path": f"skills/{child.name}/SKILL.md",
@@ -445,6 +561,9 @@ def collect_skills(
             "promotedCount": len(promoted_ids),
             "frontmatterOk": bool(meta.get("name") and meta.get("description")),
         }
+        if scope != "engine":
+            entry["scope"] = scope
+        found[child.name] = entry
 
     ordered: list[dict[str, Any]] = []
     for name in PREFERRED_SKILL_ORDER:
@@ -453,6 +572,57 @@ def collect_skills(
     for name in sorted(found):
         ordered.append(found[name])
     return ordered
+
+
+def collect_skills(
+    repo_root: Path, observations: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    return collect_skills_from_dir(repo_root / "skills", observations, scope="engine")
+
+
+def collect_skill_sources(
+    engine_root: Path, rsi_home: Path | None
+) -> tuple[dict[str, Path], dict[str, Path], dict[str, Path], list[str]]:
+    """Return (engine_skills, personal_skills, merged_skills, overridden_names)."""
+    engine_skills: dict[str, Path] = {}
+    eng_dir = engine_root / "skills"
+    if eng_dir.exists():
+        for child in sorted(eng_dir.iterdir()):
+            if child.is_dir() and (child / "SKILL.md").exists():
+                engine_skills[child.name] = child.resolve()
+
+    personal_skills: dict[str, Path] = {}
+    if rsi_home is not None:
+        pers_dir = rsi_home / "skills"
+        if pers_dir.exists():
+            for child in sorted(pers_dir.iterdir()):
+                if child.is_dir() and (child / "SKILL.md").exists():
+                    personal_skills[child.name] = child.resolve()
+
+    merged: dict[str, Path] = dict(engine_skills)
+    overridden: list[str] = []
+    for name, path in personal_skills.items():
+        if name in merged:
+            overridden.append(name)
+        merged[name] = path
+    return engine_skills, personal_skills, merged, overridden
+
+
+def collect_personal_rules(rsi_home: Path | None) -> list[tuple[str, str]]:
+    """Return list of (filename, active_text) for non-comment rules in rsi_home/rules/*.md."""
+    if rsi_home is None:
+        return []
+    rules_dir = rsi_home / "rules"
+    if not rules_dir.exists():
+        return []
+    items: list[tuple[str, str]] = []
+    for path in sorted(rules_dir.glob("*.md")):
+        if not path.is_file():
+            continue
+        cleaned = strip_html_comments(read_text(path))
+        if cleaned:
+            items.append((path.name, cleaned))
+    return items
 
 
 def collect_rules(
@@ -522,15 +692,27 @@ def escape_md_cell(value: str) -> str:
     return value.replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").strip()
 
 
-def build_inbox_markdown(observations: list[dict[str, Any]]) -> str:
-    header = [
-        "# 经验收件箱",
-        "",
-        "本文件随 Agent 百宝箱公开。记录可复用、可公开的观察摘要。记录规则见[经验沉淀说明](README.md)。",
-        "",
-        "| 日期 | 类别 | 场景和依据 | 建议动作及适用范围 | 状态 |",
-        "| --- | --- | --- | --- | --- |",
-    ]
+def build_inbox_markdown(
+    observations: list[dict[str, Any]], personal: bool = False
+) -> str:
+    if personal:
+        header = [
+            "# 个人经验收件箱",
+            "",
+            "本文件由 `python scripts/rsi.py render` 根据个人进化空间中的 `learning/observations.jsonl` 自动生成，存放仅属于本机的已确认经验摘要。",
+            "",
+            "| 日期 | 类别 | 场景和依据 | 建议动作及适用范围 | 状态 |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+    else:
+        header = [
+            "# 经验收件箱",
+            "",
+            "本文件随 Agent 百宝箱公开。记录可复用、可公开的观察摘要。记录规则见[经验沉淀说明](README.md)。",
+            "",
+            "| 日期 | 类别 | 场景和依据 | 建议动作及适用范围 | 状态 |",
+            "| --- | --- | --- | --- | --- |",
+        ]
     rows = [
         "| {date} | {cat} | {scenario} | {action} | {status} |".format(
             date=escape_md_cell(str(obs["date"])),
@@ -586,7 +768,7 @@ def build_ledger_data_js(
 
     payload = {
         "generatedAt": latest_date,
-        "version": "2.0.0",
+        "version": VERSION,
         "stats": {
             "total": total,
             "byStatus": by_status,
@@ -604,22 +786,36 @@ def build_ledger_data_js(
     }
     serialized = json.dumps(payload, ensure_ascii=False, indent=2)
     return (
-        "// Auto-generated by `python scripts/rsi.py render` — DO NOT EDIT MANUALLY.\n"
+        "// Auto-generated by `python scripts/rsi.py render --engine` — DO NOT EDIT MANUALLY.\n"
         f"window.AGENT_RSI_DATA = {serialized};\n"
     )
 
 
-def render_artifacts(repo_root: Path) -> dict[str, Any]:
-    obs_path = repo_root / "learning" / "observations.jsonl"
+def render_personal_inbox(rsi_home: Path) -> dict[str, Any]:
+    obs_path = rsi_home / "learning" / "observations.jsonl"
+    observations = read_jsonl(obs_path)
+    for idx, obs in enumerate(observations, start=1):
+        validate_observation(obs, idx)
+    inbox_md = build_inbox_markdown(observations, personal=True)
+    inbox_path = rsi_home / "learning" / "inbox.md"
+    write_text(inbox_path, inbox_md)
+    return {
+        "count": len(observations),
+        "inbox": str(inbox_path),
+    }
+
+
+def render_engine_artifacts(engine_root: Path) -> dict[str, Any]:
+    obs_path = engine_root / "learning" / "observations.jsonl"
     observations = read_jsonl(obs_path)
     for idx, obs in enumerate(observations, start=1):
         validate_observation(obs, idx)
 
-    inbox_md = build_inbox_markdown(observations)
-    ledger_js = build_ledger_data_js(repo_root, observations)
+    inbox_md = build_inbox_markdown(observations, personal=False)
+    ledger_js = build_ledger_data_js(engine_root, observations)
 
-    inbox_path = repo_root / "learning" / "inbox.md"
-    site_js_path = repo_root / "site" / "ledger-data.js"
+    inbox_path = engine_root / "learning" / "inbox.md"
+    site_js_path = engine_root / "site" / "ledger-data.js"
     write_text(inbox_path, inbox_md)
     write_text(site_js_path, ledger_js)
     return {
@@ -627,6 +823,82 @@ def render_artifacts(repo_root: Path) -> dict[str, Any]:
         "inbox": str(inbox_path),
         "siteData": str(site_js_path),
     }
+
+
+render_artifacts = render_engine_artifacts
+
+
+def ensure_rsi_home(
+    engine_root: Path,
+    rsi_home: Path,
+    agents: list[str] | None = None,
+    dry_run: bool = False,
+) -> list[str]:
+    """Initialize ~/.agent-rsi directory structure without overwriting existing user files."""
+    actions: list[str] = []
+    prefix = "[dry-run] " if dry_run else ""
+
+    dirs = (
+        rsi_home,
+        rsi_home / "rules",
+        rsi_home / "skills",
+        rsi_home / "learning",
+        rsi_home / "sandboxes",
+    )
+    for d in dirs:
+        if not d.exists():
+            actions.append(f"{prefix}create dir: {d}")
+            if not dry_run:
+                d.mkdir(parents=True, exist_ok=True)
+
+    starter_files: tuple[tuple[Path, str], ...] = (
+        (rsi_home / ".gitignore", RSI_HOME_GITIGNORE),
+        (rsi_home / "README.md", RSI_HOME_README),
+        (rsi_home / "rules" / "personal.md", RSI_HOME_PERSONAL_RULES),
+        (rsi_home / "learning" / "staged.jsonl", ""),
+        (rsi_home / "learning" / "observations.jsonl", ""),
+    )
+    for fpath, content in starter_files:
+        if not fpath.exists():
+            actions.append(f"{prefix}create starter file: {fpath}")
+            if not dry_run:
+                write_text(fpath, content)
+        else:
+            actions.append(f"keep existing file: {fpath}")
+
+    inbox_path = rsi_home / "learning" / "inbox.md"
+    if not inbox_path.exists():
+        actions.append(f"{prefix}render personal inbox: {inbox_path}")
+        if not dry_run:
+            render_personal_inbox(rsi_home)
+    else:
+        actions.append(f"keep existing file: {inbox_path}")
+
+    cfg_path = rsi_home / "config.json"
+    cfg: dict[str, Any] = {}
+    if cfg_path.exists():
+        try:
+            loaded = json.loads(read_text(cfg_path))
+            if isinstance(loaded, dict):
+                cfg = loaded
+        except ValueError:
+            cfg = {}
+    cfg["version"] = VERSION
+    cfg["engineRoot"] = str(engine_root.resolve())
+    if agents is not None:
+        cfg["agents"] = list(agents)
+    elif "agents" not in cfg:
+        cfg["agents"] = []
+    cfg["updatedAt"] = (
+        dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+    )
+    actions.append(
+        f"{prefix}{'update' if cfg_path.exists() else 'create'} config: {cfg_path}"
+    )
+    if not dry_run:
+        write_text(cfg_path, json.dumps(cfg, ensure_ascii=False, indent=2) + "\n")
+
+    return actions
 
 
 # ---------------------------------------------------------------------------
@@ -648,16 +920,23 @@ def next_observation_id(
     return f"{prefix}{max_seq + 1:02d}"
 
 
-def cmd_add(args: argparse.Namespace, repo_root: Path) -> int:
-    local_path = repo_root / "learning" / "ledger.local.jsonl"
-    public_path = repo_root / "learning" / "observations.jsonl"
-    local_rows = read_jsonl(local_path)
-    public_rows = read_jsonl(public_path)
+def cmd_add(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    err_msg = validate_rsi_home(engine_root, rsi_home)
+    if err_msg:
+        print(f"Error: {err_msg}", file=sys.stderr)
+        return 2
+
+    staged_path = rsi_home / "learning" / "staged.jsonl"
+    confirmed_path = rsi_home / "learning" / "observations.jsonl"
+    staged_rows = read_jsonl(staged_path)
+    confirmed_rows = read_jsonl(confirmed_path)
     today_str = dt.date.today().isoformat()
 
     if args.bump:
         target_id = args.bump.strip()
-        for row in local_rows:
+        for row in staged_rows:
             if row.get("id") == target_id:
                 row["hit_count"] = int(row.get("hit_count", 1)) + 1
                 if row.get("status") == "observed" and row["hit_count"] >= 2:
@@ -670,13 +949,13 @@ def cmd_add(args: argparse.Namespace, repo_root: Path) -> int:
                     refs = list(row.get("private_refs") or [])
                     refs.extend(args.private_ref)
                     row["private_refs"] = refs
-                write_jsonl(local_path, local_rows)
+                write_jsonl(staged_path, staged_rows)
                 print(
                     f"[add --bump] {target_id} hit_count={row['hit_count']} "
-                    f"status={row['status']} ({local_path.name})"
+                    f"status={row['status']} ({staged_path})"
                 )
                 return 0
-        for row in public_rows:
+        for row in confirmed_rows:
             if row.get("id") == target_id:
                 staged = {
                     **row,
@@ -694,10 +973,10 @@ def cmd_add(args: argparse.Namespace, repo_root: Path) -> int:
                     staged["target"] = args.target
                 if args.private_ref:
                     staged["private_refs"] = list(args.private_ref)
-                local_rows.append(staged)
-                write_jsonl(local_path, local_rows)
+                staged_rows.append(staged)
+                write_jsonl(staged_path, staged_rows)
                 print(
-                    f"[add --bump] {target_id} staged locally with hit_count={staged['hit_count']}"
+                    f"[add --bump] {target_id} staged in personal space with hit_count={staged['hit_count']}"
                 )
                 return 0
         print(f"Error: observation ID '{target_id}' not found.", file=sys.stderr)
@@ -720,7 +999,7 @@ def cmd_add(args: argparse.Namespace, repo_root: Path) -> int:
         )
         return 2
 
-    obs_id = next_observation_id(dt.date.today(), local_rows + public_rows)
+    obs_id = next_observation_id(dt.date.today(), staged_rows + confirmed_rows)
     entry: dict[str, Any] = {
         "id": obs_id,
         "date": today_str,
@@ -739,27 +1018,37 @@ def cmd_add(args: argparse.Namespace, repo_root: Path) -> int:
     if args.private_ref:
         entry["private_refs"] = [r.strip() for r in args.private_ref if r.strip()]
 
-    local_rows.append(entry)
-    write_jsonl(local_path, local_rows)
-    print(f"[add] staged {obs_id} -> learning/ledger.local.jsonl")
+    staged_rows.append(entry)
+    write_jsonl(staged_path, staged_rows)
+    print(f"[add] staged {obs_id} -> {staged_path}")
     return 0
 
 
-def cmd_promote(args: argparse.Namespace, repo_root: Path) -> int:
-    local_path = repo_root / "learning" / "ledger.local.jsonl"
-    public_path = repo_root / "learning" / "observations.jsonl"
-    local_rows = read_jsonl(local_path)
-    public_rows = read_jsonl(public_path)
+def cmd_promote(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    err_msg = validate_rsi_home(engine_root, rsi_home)
+    if err_msg:
+        print(f"Error: {err_msg}", file=sys.stderr)
+        return 2
+
+    staged_path = rsi_home / "learning" / "staged.jsonl"
+    confirmed_path = rsi_home / "learning" / "observations.jsonl"
+    staged_rows = read_jsonl(staged_path)
+    confirmed_rows = read_jsonl(confirmed_path)
 
     obs_id = args.obs_id.strip()
     target_status = args.status or ("promoted" if args.promoted_to else "confirmed")
     promoted_to = args.promoted_to.strip() if args.promoted_to else None
 
-    local_match = next((r for r in local_rows if r.get("id") == obs_id), None)
-    public_match = next((r for r in public_rows if r.get("id") == obs_id), None)
-    source = local_match or public_match
+    staged_match = next((r for r in staged_rows if r.get("id") == obs_id), None)
+    confirmed_match = next((r for r in confirmed_rows if r.get("id") == obs_id), None)
+    source = staged_match or confirmed_match
     if source is None:
-        print(f"Error: observation '{obs_id}' not found in local or public ledger.", file=sys.stderr)
+        print(
+            f"Error: observation '{obs_id}' not found in personal staged or confirmed ledger.",
+            file=sys.stderr,
+        )
         return 1
 
     if target_status in ("confirmed", "promoted"):
@@ -767,14 +1056,14 @@ def cmd_promote(args: argparse.Namespace, repo_root: Path) -> int:
         leaks += scan_text_for_leaks(str(source.get("action", "")), f"{obs_id}:action")
         if leaks:
             print(
-                f"Error: refused to promote {obs_id} into public ledger due to potential leak(s):",
+                f"Error: refused to promote {obs_id} due to potential sensitive leak(s):",
                 file=sys.stderr,
             )
             for item in leaks:
                 print(f"  - [{item['kind']}] {item['message']}", file=sys.stderr)
             return 1
 
-        public_entry: dict[str, Any] = {
+        confirmed_entry: dict[str, Any] = {
             "id": source["id"],
             "date": source["date"],
             "category": source["category"],
@@ -792,69 +1081,346 @@ def cmd_promote(args: argparse.Namespace, repo_root: Path) -> int:
             else source.get("promoted_to"),
             "visibility": "public",
         }
-        if public_match is not None:
-            idx = public_rows.index(public_match)
-            public_rows[idx] = public_entry
+        if confirmed_match is not None:
+            idx = confirmed_rows.index(confirmed_match)
+            confirmed_rows[idx] = confirmed_entry
         else:
-            public_rows.append(public_entry)
-        write_jsonl(public_path, public_rows)
+            confirmed_rows.append(confirmed_entry)
+        write_jsonl(confirmed_path, confirmed_rows)
 
-        if local_match is not None:
-            local_match["status"] = target_status
-            local_match["status_label"] = STATUS_LABELS[target_status]
-            local_match["promoted_to"] = public_entry["promoted_to"]
-            write_jsonl(local_path, local_rows)
+        if staged_match is not None:
+            staged_match["status"] = target_status
+            staged_match["status_label"] = STATUS_LABELS[target_status]
+            staged_match["promoted_to"] = confirmed_entry["promoted_to"]
+            write_jsonl(staged_path, staged_rows)
 
-        render_artifacts(repo_root)
+        render_personal_inbox(rsi_home)
         print(
             f"[promote] {obs_id} -> {target_status}"
-            + (f" ({public_entry['promoted_to']})" if public_entry["promoted_to"] else "")
-            + " & rendered inbox.md + site/ledger-data.js"
+            + (
+                f" ({confirmed_entry['promoted_to']})"
+                if confirmed_entry["promoted_to"]
+                else ""
+            )
+            + f" & rendered {rsi_home / 'learning' / 'inbox.md'}"
         )
         return 0
 
     # local_only or archived
-    if local_match is not None:
-        local_match["status"] = target_status
-        local_match["status_label"] = STATUS_LABELS[target_status]
-        write_jsonl(local_path, local_rows)
-        print(f"[promote] {obs_id} updated locally -> {target_status}")
+    if target_status == "local_only":
+        if staged_match is not None:
+            staged_match["status"] = "local_only"
+            staged_match["status_label"] = STATUS_LABELS["local_only"]
+            write_jsonl(staged_path, staged_rows)
+            print(f"[promote] {obs_id} kept in personal staged ledger -> local_only")
+            return 0
+        print(
+            f"Error: cannot set confirmed-only observation '{obs_id}' to 'local_only'.",
+            file=sys.stderr,
+        )
+        return 1
+
+    # archived
+    updated = False
+    if staged_match is not None:
+        staged_match["status"] = "archived"
+        staged_match["status_label"] = STATUS_LABELS["archived"]
+        write_jsonl(staged_path, staged_rows)
+        updated = True
+    if confirmed_match is not None:
+        confirmed_match["status"] = "archived"
+        confirmed_match["status_label"] = STATUS_LABELS["archived"]
+        write_jsonl(confirmed_path, confirmed_rows)
+        render_personal_inbox(rsi_home)
+        updated = True
+    if updated:
+        print(f"[promote] {obs_id} -> archived in personal space")
         return 0
 
-    if public_match is not None and target_status == "archived":
-        public_match["status"] = "archived"
-        public_match["status_label"] = STATUS_LABELS["archived"]
-        write_jsonl(public_path, public_rows)
-        render_artifacts(repo_root)
-        print(f"[promote] {obs_id} archived in public ledger & re-rendered")
+    print(f"Error: observation '{obs_id}' could not be updated.", file=sys.stderr)
+    return 1
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: publish (Maintainer explicit upstream into engine_root)
+# ---------------------------------------------------------------------------
+
+
+def cmd_publish(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    err_msg = validate_rsi_home(engine_root, rsi_home)
+    if err_msg:
+        print(f"Error: {err_msg}", file=sys.stderr)
+        return 2
+
+    target = args.target.strip()
+    personal_obs_path = rsi_home / "learning" / "observations.jsonl"
+    personal_staged_path = rsi_home / "learning" / "staged.jsonl"
+    personal_obs = read_jsonl(personal_obs_path)
+    obs_match = next((r for r in personal_obs if r.get("id") == target), None)
+
+    if obs_match is not None:
+        leaks = scan_text_for_leaks(str(obs_match.get("scenario", "")), f"{target}:scenario")
+        leaks += scan_text_for_leaks(str(obs_match.get("action", "")), f"{target}:action")
+        leaks += scan_text_for_leaks(str(obs_match.get("category", "")), f"{target}:category")
+        if leaks:
+            print(
+                f"Error: refused to publish {target} into engine repo due to leak finding(s):",
+                file=sys.stderr,
+            )
+            for item in leaks:
+                print(f"  - [{item['kind']}] {item['message']}", file=sys.stderr)
+            return 1
+
+        clean_entry: dict[str, Any] = {
+            "id": obs_match["id"],
+            "date": obs_match["date"],
+            "category": obs_match["category"],
+            "signal_type": obs_match["signal_type"],
+            "scenario": obs_match["scenario"],
+            "action": obs_match["action"],
+            "status": obs_match.get("status", "confirmed"),
+            "status_label": STATUS_LABELS.get(
+                str(obs_match.get("status", "confirmed")),
+                str(obs_match.get("status_label", STATUS_LABELS["confirmed"])),
+            ),
+            "hit_count": max(1, int(obs_match.get("hit_count", 1))),
+            "promoted_to": obs_match.get("promoted_to"),
+            "visibility": "public",
+        }
+        try:
+            validate_observation(clean_entry, 1)
+        except ValueError as exc:
+            print(f"Error: invalid observation schema: {exc}", file=sys.stderr)
+            return 1
+
+        if not args.yes:
+            print(
+                f"publish will upstream observation {target} into {engine_root / 'learning' / 'observations.jsonl'},\n"
+                f"re-render learning/inbox.md + site/ledger-data.js, and run doctor.\n"
+                f"Preview: [{clean_entry['category']}] {clean_entry['scenario']}\n"
+                f"Re-run with --yes to confirm."
+            )
+            return 1
+
+        engine_obs_path = engine_root / "learning" / "observations.jsonl"
+        engine_inbox_path = engine_root / "learning" / "inbox.md"
+        engine_js_path = engine_root / "site" / "ledger-data.js"
+        backups = {
+            p: p.read_bytes() if p.exists() else None
+            for p in (engine_obs_path, engine_inbox_path, engine_js_path)
+        }
+
+        engine_rows = read_jsonl(engine_obs_path)
+        existing_idx = next(
+            (i for i, r in enumerate(engine_rows) if r.get("id") == target), None
+        )
+        if existing_idx is not None:
+            engine_rows[existing_idx] = clean_entry
+        else:
+            engine_rows.append(clean_entry)
+        write_jsonl(engine_obs_path, engine_rows)
+        render_engine_artifacts(engine_root)
+        doc = run_doctor(engine_root)
+        if not doc["ok"]:
+            for p, raw in backups.items():
+                if raw is None:
+                    if p.exists():
+                        p.unlink()
+                else:
+                    p.write_bytes(raw)
+            print(
+                f"Error: doctor check failed after publishing {target}; rolled back engine files:",
+                file=sys.stderr,
+            )
+            for err in doc["errors"]:
+                print(f"  - [{err['kind']}] {err['file']}: {err['message']}", file=sys.stderr)
+            return 1
+
+        print(
+            f"[publish] upstreamed {target} -> {engine_obs_path} "
+            f"(rendered inbox.md + site/ledger-data.js, doctor PASS)"
+        )
         return 0
+
+    # Try personal skill directory
+    skill_name = target
+    if skill_name.startswith("skills/"):
+        skill_name = skill_name[len("skills/") :]
+    if skill_name.endswith("/"):
+        skill_name = skill_name[:-1]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", skill_name):
+        print(
+            f"Error: invalid skill or target name '{target}'; "
+            f"expected pattern [A-Za-z0-9][A-Za-z0-9._-]*.",
+            file=sys.stderr,
+        )
+        return 1
+
+    src_skill_dir = rsi_home / "skills" / skill_name
+    if skill_name and src_skill_dir.is_dir() and (src_skill_dir / "SKILL.md").exists():
+        leaks: list[dict[str, Any]] = []
+        files_to_copy: list[Path] = []
+        for root_dir, dirs, filenames in os.walk(src_skill_dir):
+            dirs[:] = [d for d in sorted(dirs) if d not in SKIP_DIRS]
+            for fname in sorted(filenames):
+                fpath = Path(root_dir) / fname
+                if is_local_private_file(fpath):
+                    continue
+                files_to_copy.append(fpath)
+                raw = fpath.read_bytes()
+                if b"\x00" in raw:
+                    continue
+                try:
+                    text = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    print(
+                        f"Error: file is not valid UTF-8: {fpath}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                rel_lbl = f"skills/{skill_name}/{fpath.relative_to(src_skill_dir).as_posix()}"
+                leaks.extend(scan_text_for_leaks(text, rel_lbl))
+        if leaks:
+            print(
+                f"Error: refused to publish skill '{skill_name}' due to leak finding(s):",
+                file=sys.stderr,
+            )
+            for item in leaks:
+                print(f"  - [{item['kind']}] {item['file']}: {item['message']}", file=sys.stderr)
+            return 1
+
+        skill_raw = read_text(src_skill_dir / "SKILL.md")
+        meta, _ = parse_frontmatter(skill_raw)
+        if not (meta.get("name") and meta.get("description")):
+            print(
+                f"Error: skills/{skill_name}/SKILL.md missing required frontmatter name/description.",
+                file=sys.stderr,
+            )
+            return 1
+        if len(skill_raw.splitlines()) > SKILL_HARD_LINE_LIMIT:
+            print(
+                f"Error: skills/{skill_name}/SKILL.md exceeds hard limit ({SKILL_HARD_LINE_LIMIT} lines).",
+                file=sys.stderr,
+            )
+            return 1
+
+        if not args.yes:
+            print(
+                f"publish will copy {len(files_to_copy)} file(s) from {src_skill_dir} "
+                f"to {engine_root / 'skills' / skill_name}, re-render engine artifacts, and run doctor.\n"
+                f"Re-run with --yes to confirm."
+            )
+            return 1
+
+        dest_skill_dir = engine_root / "skills" / skill_name
+        engine_inbox_path = engine_root / "learning" / "inbox.md"
+        engine_js_path = engine_root / "site" / "ledger-data.js"
+        file_backups = {
+            p: p.read_bytes() if p.exists() else None
+            for p in (engine_inbox_path, engine_js_path)
+        }
+        dest_existed = dest_skill_dir.exists()
+        dest_backup: dict[Path, bytes] = {}
+        dest_empty_dirs: list[Path] = []
+        if dest_existed:
+            for r_dir, d_names, f_names in os.walk(dest_skill_dir):
+                r_path = Path(r_dir)
+                if not d_names and not f_names:
+                    dest_empty_dirs.append(r_path)
+                for fn in f_names:
+                    fp = r_path / fn
+                    dest_backup[fp] = fp.read_bytes()
+
+        def _rollback_skill_publish() -> None:
+            for p, raw in file_backups.items():
+                if raw is None:
+                    if p.exists():
+                        p.unlink()
+                else:
+                    p.write_bytes(raw)
+            if dest_skill_dir.exists():
+                shutil.rmtree(dest_skill_dir)
+            if dest_existed:
+                dest_skill_dir.mkdir(parents=True, exist_ok=True)
+                for ed in dest_empty_dirs:
+                    ed.mkdir(parents=True, exist_ok=True)
+                for fp, raw in dest_backup.items():
+                    fp.parent.mkdir(parents=True, exist_ok=True)
+                    fp.write_bytes(raw)
+
+        try:
+            dest_skill_dir.mkdir(parents=True, exist_ok=True)
+            for src_file in files_to_copy:
+                rel = src_file.relative_to(src_skill_dir)
+                dst_file = dest_skill_dir / rel
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dst_file)
+
+            render_engine_artifacts(engine_root)
+            doc = run_doctor(engine_root)
+        except Exception:
+            _rollback_skill_publish()
+            raise
+
+        if not doc["ok"]:
+            _rollback_skill_publish()
+            print(
+                f"Error: doctor check failed after publishing skill '{skill_name}'; rolled back engine files:",
+                file=sys.stderr,
+            )
+            for err in doc["errors"]:
+                print(f"  - [{err['kind']}] {err['file']}: {err['message']}", file=sys.stderr)
+            return 1
+
+        print(
+            f"[publish] upstreamed skill '{skill_name}' ({len(files_to_copy)} files) -> "
+            f"{dest_skill_dir} (doctor PASS)"
+        )
+        return 0
+
+    staged_rows = read_jsonl(personal_staged_path)
+    if any(r.get("id") == target for r in staged_rows):
+        print(
+            f"Error: '{target}' is still in staged.jsonl; run `rsi.py promote {target}` "
+            f"to confirm & desensitize it in your personal space before publishing.",
+            file=sys.stderr,
+        )
+        return 1
 
     print(
-        f"Error: cannot set public-only observation '{obs_id}' to '{target_status}'.",
+        f"Error: target '{target}' not found in personal observations ({personal_obs_path}) "
+        f"or personal skills ({rsi_home / 'skills'}).",
         file=sys.stderr,
     )
     return 1
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: status (Ledger + Budgets + Multi-Agent Diagnostics)
+# Subcommand: status (Personal Space + Engine Repo + Multi-Agent Diagnostics)
 # ---------------------------------------------------------------------------
 
 
-def diagnose_agents(repo_root: Path, home_dir: Path) -> dict[str, Any]:
-    skill_names = [
-        p.name
-        for p in sorted((repo_root / "skills").iterdir())
-        if p.is_dir() and (p / "SKILL.md").exists()
-    ] if (repo_root / "skills").exists() else []
+def diagnose_agents(
+    engine_root: Path, home_dir: Path, rsi_home: Path | None = None
+) -> dict[str, Any]:
+    effective_rsi_home = (
+        rsi_home if rsi_home is not None else (home_dir / ".agent-rsi").resolve()
+    )
+    _, personal_skills, merged_skills, _ = collect_skill_sources(
+        engine_root, effective_rsi_home
+    )
+    has_personal_rules = bool(collect_personal_rules(effective_rsi_home))
 
-    def check_skill_dir(base_dir: Path) -> dict[str, Any]:
+    def check_skill_map(
+        base_dir: Path, expected_map: dict[str, Path]
+    ) -> dict[str, Any]:
         linked: list[str] = []
         missing: list[str] = []
         split_brain: list[dict[str, str]] = []
         non_link_conflicts: list[str] = []
-        for sname in skill_names:
-            expected = repo_root / "skills" / sname
+        for sname, expected in expected_map.items():
             entry = base_dir / sname
             if not entry.exists() and not is_link_or_junction(entry):
                 missing.append(sname)
@@ -893,16 +1459,38 @@ def diagnose_agents(repo_root: Path, home_dir: Path) -> dict[str, Any]:
         except (ValueError, OSError):
             agy_enabled = False
     agy_linked = is_link_or_junction(agy_plugin) and same_resolved_path(
-        agy_plugin, repo_root
+        agy_plugin, engine_root
     )
-    agy_legacy_skills = check_skill_dir(home_dir / ".gemini" / "config" / "skills")
-    codex_skills = check_skill_dir(home_dir / ".agents" / "skills")
-    agy_split = list(agy_legacy_skills["splitBrain"]) + list(codex_skills["splitBrain"])
-    if agy_linked and agy_enabled and not agy_split:
-        agy_state = "installed"
-    elif agy_split:
+    agy_skills_dir = home_dir / ".gemini" / "config" / "skills"
+    agy_all_check = check_skill_map(agy_skills_dir, merged_skills)
+    agy_personal_check = check_skill_map(agy_skills_dir, personal_skills)
+    codex_skills = check_skill_map(home_dir / ".agents" / "skills", merged_skills)
+    agy_split = list(agy_all_check["splitBrain"]) + list(codex_skills["splitBrain"])
+    if is_link_or_junction(agy_plugin) and not agy_linked:
+        agy_split.append(
+            {
+                "skill": "plugin:agent-toolbox",
+                "link": str(agy_plugin),
+                "pointsTo": str(resolve_link_target(agy_plugin) or "broken"),
+            }
+        )
+    agy_gemini_md = home_dir / ".gemini" / "config" / "GEMINI.md"
+    agy_rules_synced = (
+        agy_gemini_md.exists()
+        and FENCE_BEGIN in read_text(agy_gemini_md)
+        and FENCE_END in read_text(agy_gemini_md)
+    )
+    if agy_split:
         agy_state = "split_brain"
-    elif agy_linked or agy_enabled:
+    elif (
+        agy_linked
+        and agy_enabled
+        and not agy_personal_check["missing"]
+        and not agy_personal_check["nonLinkConflicts"]
+        and (not has_personal_rules or agy_rules_synced)
+    ):
+        agy_state = "installed"
+    elif agy_linked or agy_enabled or agy_personal_check["linked"]:
         agy_state = "partial"
     else:
         agy_state = "not_installed"
@@ -916,7 +1504,11 @@ def diagnose_agents(repo_root: Path, home_dir: Path) -> dict[str, Any]:
     )
     if codex_skills["splitBrain"]:
         codex_state = "split_brain"
-    elif not codex_skills["missing"] and not codex_skills["nonLinkConflicts"] and codex_rules_synced:
+    elif (
+        not codex_skills["missing"]
+        and not codex_skills["nonLinkConflicts"]
+        and codex_rules_synced
+    ):
         codex_state = "installed"
     elif codex_skills["linked"] or codex_rules_synced:
         codex_state = "partial"
@@ -924,7 +1516,7 @@ def diagnose_agents(repo_root: Path, home_dir: Path) -> dict[str, Any]:
         codex_state = "not_installed"
 
     # Claude Code
-    claude_skills = check_skill_dir(home_dir / ".claude" / "skills")
+    claude_skills = check_skill_map(home_dir / ".claude" / "skills", merged_skills)
     claude_md = home_dir / ".claude" / "CLAUDE.md"
     claude_rules_synced = (
         claude_md.exists()
@@ -933,7 +1525,11 @@ def diagnose_agents(repo_root: Path, home_dir: Path) -> dict[str, Any]:
     )
     if claude_skills["splitBrain"]:
         claude_state = "split_brain"
-    elif not claude_skills["missing"] and not claude_skills["nonLinkConflicts"] and claude_rules_synced:
+    elif (
+        not claude_skills["missing"]
+        and not claude_skills["nonLinkConflicts"]
+        and claude_rules_synced
+    ):
         claude_state = "installed"
     elif claude_skills["linked"] or claude_rules_synced:
         claude_state = "partial"
@@ -943,13 +1539,30 @@ def diagnose_agents(repo_root: Path, home_dir: Path) -> dict[str, Any]:
     # Cursor
     cursor_plugin = home_dir / ".cursor" / "plugins" / "local" / "agent-toolbox"
     cursor_linked = is_link_or_junction(cursor_plugin) and same_resolved_path(
-        cursor_plugin, repo_root
+        cursor_plugin, engine_root
     )
-    cursor_split = is_link_or_junction(cursor_plugin) and not cursor_linked
+    cursor_skills_dir = home_dir / ".cursor" / "skills"
+    cursor_all_check = check_skill_map(cursor_skills_dir, merged_skills)
+    cursor_personal_check = check_skill_map(cursor_skills_dir, personal_skills)
+    cursor_split = list(cursor_all_check["splitBrain"])
+    if is_link_or_junction(cursor_plugin) and not cursor_linked:
+        cursor_split.append(
+            {
+                "skill": "plugin:agent-toolbox",
+                "link": str(cursor_plugin),
+                "pointsTo": str(resolve_link_target(cursor_plugin) or "broken"),
+            }
+        )
     if cursor_split:
         cursor_state = "split_brain"
-    elif cursor_linked:
+    elif (
+        cursor_linked
+        and not cursor_personal_check["missing"]
+        and not cursor_personal_check["nonLinkConflicts"]
+    ):
         cursor_state = "installed"
+    elif cursor_linked or cursor_personal_check["linked"]:
+        cursor_state = "partial"
     else:
         cursor_state = "not_installed"
 
@@ -958,6 +1571,8 @@ def diagnose_agents(repo_root: Path, home_dir: Path) -> dict[str, Any]:
             "state": agy_state,
             "pluginLinked": agy_linked,
             "configEnabled": agy_enabled,
+            "personalSkills": agy_personal_check,
+            "rulesSynced": agy_rules_synced,
             "splitBrain": agy_split,
         },
         "codex": {
@@ -973,99 +1588,165 @@ def diagnose_agents(repo_root: Path, home_dir: Path) -> dict[str, Any]:
         "cursor": {
             "state": cursor_state,
             "pluginLinked": cursor_linked,
+            "personalSkills": cursor_personal_check,
+            "splitBrain": cursor_split,
             "cursorDirExists": (home_dir / ".cursor").exists(),
         },
     }
 
 
-def build_status_report(repo_root: Path, home_dir: Path) -> dict[str, Any]:
-    public_rows = read_jsonl(repo_root / "learning" / "observations.jsonl")
-    local_rows = read_jsonl(repo_root / "learning" / "ledger.local.jsonl")
-    skills = collect_skills(repo_root, public_rows)
-    rules = collect_rules(repo_root, public_rows)
-
-    public_by_status: dict[str, int] = {}
+def _summarize_observations(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    by_status: dict[str, int] = {}
     promoted_lineage = 0
-    for row in public_rows:
+    for row in rows:
         st = str(row.get("status", "observed"))
-        public_by_status[st] = public_by_status.get(st, 0) + 1
+        by_status[st] = by_status.get(st, 0) + 1
         if row.get("promoted_to"):
             promoted_lineage += 1
+    total = len(rows)
+    return {
+        "total": total,
+        "byStatus": by_status,
+        "promotedWithLineage": promoted_lineage,
+        "lineageRatio": round(promoted_lineage / total, 3) if total else 0.0,
+    }
 
+
+def _summarize_funnel(rows: list[dict[str, Any]]) -> dict[str, Any]:
     today = dt.date.today()
-    local_observed = 0
-    local_recurring = 0
-    local_stale_30d = 0
-    local_pending = 0
-    for row in local_rows:
+    observed = 0
+    recurring = 0
+    stale_30d = 0
+    pending = 0
+    for row in rows:
         st = str(row.get("status", "observed"))
         hits = int(row.get("hit_count", 1))
         if st == "observed":
-            local_observed += 1
-            local_pending += 1
+            observed += 1
+            pending += 1
         elif st == "recurring" or (st in ("observed", "recurring") and hits >= 2):
-            local_recurring += 1
-            local_pending += 1
+            recurring += 1
+            pending += 1
         date_str = str(row.get("last_seen") or row.get("date") or "")
         try:
             d = dt.date.fromisoformat(date_str)
             if (today - d).days > STALE_DAYS and hits <= 1 and st in ("observed",):
-                local_stale_30d += 1
+                stale_30d += 1
         except ValueError:
             pass
-
-    total_pub = len(public_rows)
     return {
-        "repoRoot": str(repo_root),
-        "publicLedger": {
-            "total": total_pub,
-            "byStatus": public_by_status,
-            "promotedWithLineage": promoted_lineage,
-            "lineageRatio": round(promoted_lineage / total_pub, 3) if total_pub else 0.0,
-        },
-        "localFunnel": {
-            "total": len(local_rows),
-            "pending": local_pending,
-            "observed": local_observed,
-            "recurring": local_recurring,
-            "staleOver30d": local_stale_30d,
-            "reviewRecommended": local_pending >= 5 or local_recurring > 0,
-        },
-        "rules": rules,
-        "skills": skills,
-        "agents": diagnose_agents(repo_root, home_dir),
+        "total": len(rows),
+        "pending": pending,
+        "observed": observed,
+        "recurring": recurring,
+        "staleOver30d": stale_30d,
+        "reviewRecommended": pending >= 5 or recurring > 0,
     }
 
 
-def cmd_status(args: argparse.Namespace, repo_root: Path) -> int:
-    home_dir = Path(args.home).expanduser().resolve() if args.home else Path.home()
-    report = build_status_report(repo_root, home_dir)
+def build_status_report(
+    engine_root: Path, home_dir: Path, rsi_home: Path | None = None
+) -> dict[str, Any]:
+    effective_rsi_home = (
+        rsi_home if rsi_home is not None else (home_dir / ".agent-rsi").resolve()
+    )
+    engine_public_rows = read_jsonl(engine_root / "learning" / "observations.jsonl")
+    engine_skills = collect_skills(engine_root, engine_public_rows)
+    engine_rules = collect_rules(engine_root, engine_public_rows)
+
+    personal_staged_rows = read_jsonl(effective_rsi_home / "learning" / "staged.jsonl")
+    personal_confirmed_rows = read_jsonl(
+        effective_rsi_home / "learning" / "observations.jsonl"
+    )
+    personal_skills = collect_skills_from_dir(
+        effective_rsi_home / "skills", personal_confirmed_rows, scope="personal"
+    )
+    personal_rules = [
+        {"name": name, "bytes": len(content.encode("utf-8"))}
+        for name, content in collect_personal_rules(effective_rsi_home)
+    ]
+
+    engine_pub_summary = _summarize_observations(engine_public_rows)
+    personal_confirmed_summary = _summarize_observations(personal_confirmed_rows)
+    personal_funnel_summary = _summarize_funnel(personal_staged_rows)
+    isolation_err = validate_rsi_home(engine_root, effective_rsi_home)
+
+    return {
+        "version": VERSION,
+        "repoRoot": str(engine_root),
+        "engineRoot": str(engine_root),
+        "rsiHome": str(effective_rsi_home),
+        "isolationOk": isolation_err is None,
+        "personalSpace": {
+            "initialized": (effective_rsi_home / "config.json").exists(),
+            "stagedFunnel": personal_funnel_summary,
+            "confirmedLedger": personal_confirmed_summary,
+            "personalSkills": personal_skills,
+            "personalRules": personal_rules,
+        },
+        "engineRepo": {
+            "publicLedger": engine_pub_summary,
+            "rules": engine_rules,
+            "skills": engine_skills,
+        },
+        "publicLedger": engine_pub_summary,
+        "localFunnel": personal_funnel_summary,
+        "rules": engine_rules,
+        "skills": engine_skills,
+        "agents": diagnose_agents(engine_root, home_dir, effective_rsi_home),
+    }
+
+
+def cmd_status(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    home_dir = resolve_home_dir(args)
+    report = build_status_report(engine_root, home_dir, rsi_home)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
 
-    pub = report["publicLedger"]
-    loc = report["localFunnel"]
-    print("=== AgentRSI Status ===")
+    ps = report["personalSpace"]
+    pf = ps["stagedFunnel"]
+    pc = ps["confirmedLedger"]
+    eng = report["engineRepo"]
+    pub = eng["publicLedger"]
+
+    print(f"=== AgentRSI v{VERSION} Status ===")
+    print(f"Engine Repo (RO) : {report['engineRoot']}")
     print(
-        f"Public Ledger : {pub['total']} entries | lineage={pub['promotedWithLineage']} "
+        f"Personal RSI (RW): {report['rsiHome']} "
+        f"[{'initialized' if ps['initialized'] else 'not initialized'}]"
+    )
+    print(
+        f"\nPersonal Space (~/.agent-rsi):\n"
+        f"  Staged Funnel  : total={pf['total']} | pending={pf['pending']} "
+        f"(observed={pf['observed']}, recurring={pf['recurring']}, stale>30d={pf['staleOver30d']})\n"
+        f"  Confirmed Obs  : {pc['total']} entries | lineage={pc['promotedWithLineage']} "
+        f"({pc['lineageRatio'] * 100:.1f}%) | breakdown={pc['byStatus']}\n"
+        f"  Personal Ext   : skills={len(ps['personalSkills'])}, active_rules={len(ps['personalRules'])}"
+    )
+    print(
+        f"\nEngine Repo Public Ledger:\n"
+        f"  Public Obs     : {pub['total']} entries | lineage={pub['promotedWithLineage']} "
         f"({pub['lineageRatio'] * 100:.1f}%) | breakdown={pub['byStatus']}"
     )
-    print(
-        f"Local Funnel  : total={loc['total']} | pending={loc['pending']} "
-        f"(observed={loc['observed']}, recurring={loc['recurring']}, stale>30d={loc['staleOver30d']})"
-    )
-    print("\nRules Budget (cap 24,000 bytes):")
-    for r in report["rules"]:
+    print("\nEngine Rules Budget (cap 24,000 bytes):")
+    for r in eng["rules"]:
         print(
             f"  - {r['path']}: {r['lines']} lines, {r['bytes']} bytes [{r['status'].upper()}] "
             f"(lineage={r['promotedCount']})"
         )
     print("\nSkills Budget (soft <=120 lines, hard <=150 lines):")
-    for s in report["skills"]:
+    for s in eng["skills"]:
         print(
-            f"  - {s['id']}: {s['lines']} lines, {s['bytes']} bytes [{s['status'].upper()}] "
+            f"  - [engine] {s['id']}: {s['lines']} lines, {s['bytes']} bytes [{s['status'].upper()}] "
             f"(refs={len(s['references'])}, lineage={s['promotedCount']})"
+        )
+    for s in ps["personalSkills"]:
+        print(
+            f"  - [personal] {s['id']}: {s['lines']} lines, {s['bytes']} bytes [{s['status'].upper()}] "
+            f"(refs={len(s['references'])})"
         )
     print("\nMulti-Agent Sync Diagnostics:")
     for agent_name, info in report["agents"].items():
@@ -1206,14 +1887,14 @@ def run_doctor(repo_root: Path) -> dict[str, Any]:
 
     # 7. Drift check (inbox.md & site/ledger-data.js)
     if obs_path.exists() and not any(e["kind"] == "ledger_schema" for e in errors):
-        expected_inbox = build_inbox_markdown(observations)
+        expected_inbox = build_inbox_markdown(observations, personal=False)
         inbox_path = repo_root / "learning" / "inbox.md"
         if not inbox_path.exists() or read_text(inbox_path) != expected_inbox:
             errors.append(
                 {
                     "kind": "render_drift",
                     "file": "learning/inbox.md",
-                    "message": "learning/inbox.md 与 observations.jsonl 不一致，请运行 python scripts/rsi.py render",
+                    "message": "learning/inbox.md 与 observations.jsonl 不一致，请运行 python scripts/rsi.py render --engine",
                 }
             )
 
@@ -1224,7 +1905,7 @@ def run_doctor(repo_root: Path) -> dict[str, Any]:
                 {
                     "kind": "render_drift",
                     "file": "site/ledger-data.js",
-                    "message": "site/ledger-data.js 与 observations.jsonl 不一致，请运行 python scripts/rsi.py render",
+                    "message": "site/ledger-data.js 与 observations.jsonl 不一致，请运行 python scripts/rsi.py render --engine",
                 }
             )
 
@@ -1264,22 +1945,34 @@ def cmd_doctor(args: argparse.Namespace, repo_root: Path) -> int:
 # ---------------------------------------------------------------------------
 
 
-def build_fenced_rules_block(repo_root: Path) -> str:
-    rules_file = repo_root / "rules" / "AGENTS.md"
+def build_fenced_rules_block(
+    engine_root: Path, rsi_home: Path | None = None
+) -> str:
+    rules_file = engine_root / "rules" / "AGENTS.md"
     if not rules_file.exists():
         raise FileNotFoundError(f"Missing {rules_file}")
     _, body = parse_frontmatter(read_text(rules_file))
+    if rsi_home is not None:
+        header_line = (
+            f"> AgentRSI 引擎目录（只读）：`{engine_root.resolve()}` | "
+            f"个人进化空间（读写）：`{rsi_home.resolve()}`"
+        )
+    else:
+        header_line = f"> AgentRSI 引擎目录（只读）：`{engine_root.resolve()}`"
+
     parts = [
         FENCE_BEGIN,
-        f"> AgentRSI 工具箱同源路径：`{repo_root.resolve()}`",
+        header_line,
         "",
         body.strip(),
     ]
-    rules_dir = repo_root / "rules"
+    rules_dir = engine_root / "rules"
     for local_rule in sorted(rules_dir.glob("*.local.md")):
-        local_text = read_text(local_rule).strip()
+        local_text = strip_html_comments(read_text(local_rule))
         if local_text:
             parts.extend(["", f"<!-- local-overlay: {local_rule.name} -->", local_text])
+    for name, personal_text in collect_personal_rules(rsi_home):
+        parts.extend(["", f"<!-- personal-rules: {name} -->", personal_text])
     parts.append(FENCE_END)
     return "\n".join(parts) + "\n"
 
@@ -1386,24 +2079,48 @@ def sync_markdown_file(
         write_text(target_file, merged)
 
 
+def detect_installed_agents(home_dir: Path) -> list[str]:
+    detected: list[str] = []
+    if (home_dir / ".gemini" / "config").exists():
+        detected.append("agy")
+    if (home_dir / ".codex").exists() or (home_dir / ".agents").exists():
+        detected.append("codex")
+    if (home_dir / ".claude").exists():
+        detected.append("claude")
+    if (home_dir / ".cursor").exists():
+        detected.append("cursor")
+    return detected
+
+
 def run_sync(
-    repo_root: Path,
+    engine_root: Path,
     home_dir: Path,
     agents: list[str],
     dry_run: bool,
+    rsi_home: Path | None = None,
 ) -> dict[str, Any]:
-    canonical_root = repo_root.resolve()
-    fenced_block = build_fenced_rules_block(canonical_root)
-    skill_dirs = [
-        p
-        for p in sorted((canonical_root / "skills").iterdir())
-        if p.is_dir() and (p / "SKILL.md").exists()
-    ]
+    canonical_root = engine_root.resolve()
+    effective_rsi_home = (
+        rsi_home.resolve()
+        if rsi_home is not None
+        else (home_dir / ".agent-rsi").resolve()
+    )
+    _, personal_skills, merged_skills, overridden = collect_skill_sources(
+        canonical_root, effective_rsi_home
+    )
+    fenced_block = build_fenced_rules_block(canonical_root, effective_rsi_home)
+    has_personal_rules = bool(collect_personal_rules(effective_rsi_home))
 
     actions: list[str] = []
     warnings: list[str] = []
+    for name in overridden:
+        actions.append(
+            f"note: personal skill '{name}' from {effective_rsi_home / 'skills' / name} "
+            f"overrides engine skill"
+        )
+
     explicit_all = agents == ["all"]
-    selected = ["agy", "codex", "claude", "cursor"] if explicit_all else agents
+    selected = ["agy", "codex", "claude", "cursor"] if explicit_all else list(agents)
 
     if "agy" in selected:
         agy_plugin = home_dir / ".gemini" / "config" / "plugins" / "agent-toolbox"
@@ -1439,28 +2156,43 @@ def run_sync(
                         json.dumps(cfg, ensure_ascii=False, indent=2) + "\n",
                     )
 
-        # Split-brain audit for legacy skill mounts
+        # Link personal skills into AGY skills dir so personal skills work in AGY
+        agy_skills_dir = home_dir / ".gemini" / "config" / "skills"
+        for sname, sdir in personal_skills.items():
+            sync_dir_link(agy_skills_dir / sname, sdir, dry_run, actions, warnings)
+
+        gemini_md_path = home_dir / ".gemini" / "config" / "GEMINI.md"
+        if has_personal_rules or (
+            gemini_md_path.exists() and FENCE_BEGIN in read_text(gemini_md_path)
+        ):
+            sync_markdown_file(
+                gemini_md_path,
+                fenced_block,
+                dry_run,
+                actions,
+            )
+
+        # Auto-heal stale split-brain links in legacy skill mounts
         for legacy_root in (
             home_dir / ".gemini" / "config" / "skills",
             home_dir / ".agents" / "skills",
         ):
             if not legacy_root.exists():
                 continue
-            for sdir in skill_dirs:
-                legacy_link = legacy_root / sdir.name
+            for sname, expected_dir in merged_skills.items():
+                legacy_link = legacy_root / sname
                 if is_link_or_junction(legacy_link) and not same_resolved_path(
-                    legacy_link, sdir
+                    legacy_link, expected_dir
                 ):
-                    warnings.append(
-                        f"split-brain detected: {legacy_link} -> "
-                        f"{resolve_link_target(legacy_link)} (canonical: {sdir})"
+                    sync_dir_link(
+                        legacy_link, expected_dir, dry_run, actions, warnings
                     )
 
     if "codex" in selected:
         codex_skills_dir = home_dir / ".agents" / "skills"
-        for sdir in skill_dirs:
+        for sname, sdir in merged_skills.items():
             sync_dir_link(
-                codex_skills_dir / sdir.name, sdir, dry_run, actions, warnings
+                codex_skills_dir / sname, sdir, dry_run, actions, warnings
             )
         sync_markdown_file(
             home_dir / ".codex" / "AGENTS.md", fenced_block, dry_run, actions
@@ -1468,9 +2200,9 @@ def run_sync(
 
     if "claude" in selected:
         claude_skills_dir = home_dir / ".claude" / "skills"
-        for sdir in skill_dirs:
+        for sname, sdir in merged_skills.items():
             sync_dir_link(
-                claude_skills_dir / sdir.name, sdir, dry_run, actions, warnings
+                claude_skills_dir / sname, sdir, dry_run, actions, warnings
             )
         sync_markdown_file(
             home_dir / ".claude" / "CLAUDE.md", fenced_block, dry_run, actions
@@ -1481,6 +2213,20 @@ def run_sync(
         if cursor_root.exists() or not explicit_all:
             cursor_plugin = cursor_root / "plugins" / "local" / "agent-toolbox"
             sync_dir_link(cursor_plugin, canonical_root, dry_run, actions, warnings)
+            cursor_skills_dir = cursor_root / "skills"
+            for sname, sdir in personal_skills.items():
+                sync_dir_link(
+                    cursor_skills_dir / sname, sdir, dry_run, actions, warnings
+                )
+            if cursor_skills_dir.exists():
+                for sname, expected_dir in merged_skills.items():
+                    legacy_link = cursor_skills_dir / sname
+                    if is_link_or_junction(legacy_link) and not same_resolved_path(
+                        legacy_link, expected_dir
+                    ):
+                        sync_dir_link(
+                            legacy_link, expected_dir, dry_run, actions, warnings
+                        )
         else:
             actions.append(
                 "skip cursor: ~/.cursor not detected (pass --agents cursor to force)"
@@ -1489,27 +2235,547 @@ def run_sync(
     return {
         "dryRun": dry_run,
         "home": str(home_dir),
+        "rsiHome": str(effective_rsi_home),
         "agents": selected,
         "actions": actions,
         "warnings": warnings,
     }
 
 
-def cmd_sync(args: argparse.Namespace, repo_root: Path) -> int:
-    raw_agents = [a.strip().lower() for a in args.agents.split(",") if a.strip()]
+def _parse_agent_targets(
+    raw_spec: str, home_dir: Path, allow_auto: bool = True
+) -> tuple[list[str], list[str], str | None]:
+    """Parse --agents spec. Returns (sync_arg_agents, resolved_config_agents, note_or_error_is_none)."""
+    tokens = [a.strip().lower() for a in raw_spec.split(",") if a.strip()]
     valid = {"all", "agy", "codex", "claude", "cursor"}
-    invalid = [a for a in raw_agents if a not in valid]
-    if invalid:
-        print(f"Error: unsupported agent(s): {', '.join(invalid)}", file=sys.stderr)
+    if allow_auto:
+        valid.add("auto")
+    invalid = [a for a in tokens if a not in valid]
+    if not tokens or invalid:
+        return [], [], f"unsupported agent(s): {', '.join(invalid or [raw_spec])}"
+    if tokens == ["auto"] or "auto" in tokens:
+        detected = detect_installed_agents(home_dir)
+        if detected:
+            return detected, detected, None
+        fallback = ["codex", "claude"]
+        return (
+            fallback,
+            fallback,
+            "未检测到已有客户端配置目录，已按默认基线装配 codex, claude（可随时通过 --agents 追加 agy/cursor）。",
+        )
+    if "all" in tokens:
+        resolved = ["agy", "codex", "claude"]
+        if (home_dir / ".cursor").exists():
+            resolved.append("cursor")
+        return ["all"], resolved, None
+    deduped = list(dict.fromkeys(tokens))
+    return deduped, deduped, None
+
+
+def cmd_sync(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    err_msg = validate_rsi_home(engine_root, rsi_home)
+    if err_msg:
+        print(f"Error: {err_msg}", file=sys.stderr)
         return 2
-    home_dir = Path(args.home).expanduser().resolve() if args.home else Path.home()
-    res = run_sync(repo_root, home_dir, raw_agents, args.dry_run)
+    home_dir = resolve_home_dir(args)
+    sync_agents, _, note_or_err = _parse_agent_targets(
+        args.agents, home_dir, allow_auto=True
+    )
+    if not sync_agents:
+        print(f"Error: {note_or_err}", file=sys.stderr)
+        return 2
+    res = run_sync(engine_root, home_dir, sync_agents, args.dry_run, rsi_home=rsi_home)
     print(f"=== AgentRSI Sync {'(DRY-RUN) ' if res['dryRun'] else ''}===")
+    if note_or_err:
+        print(f"  [NOTE] {note_or_err}")
     for act in res["actions"]:
         print(f"  * {act}")
     for warn in res["warnings"]:
         print(f"  [WARN] {warn}")
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Subcommand: bootstrap & selftest
+# ---------------------------------------------------------------------------
+
+
+def cmd_bootstrap(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    err_msg = validate_rsi_home(engine_root, rsi_home)
+    if err_msg:
+        print(f"Error: {err_msg}", file=sys.stderr)
+        return 2
+
+    home_dir = resolve_home_dir(args)
+    sync_agents, resolved_agents, note_or_err = _parse_agent_targets(
+        args.agents, home_dir, allow_auto=True
+    )
+    if not sync_agents:
+        print(f"Error: {note_or_err}", file=sys.stderr)
+        return 2
+
+    init_actions = ensure_rsi_home(
+        engine_root, rsi_home, agents=resolved_agents, dry_run=args.dry_run
+    )
+    sync_res = run_sync(
+        engine_root, home_dir, sync_agents, dry_run=args.dry_run, rsi_home=rsi_home
+    )
+
+    print(f"=== AgentRSI Bootstrap {'(DRY-RUN) ' if args.dry_run else ''}===")
+    print(f"Engine Repo (RO) : {engine_root.resolve()}")
+    print(f"Personal RSI (RW): {rsi_home.resolve()}")
+    print(f"Target Agents    : {', '.join(resolved_agents)}")
+    if note_or_err:
+        print(f"  [NOTE] {note_or_err}")
+    print("\n1. Personal Space Initialization:")
+    for act in init_actions:
+        print(f"  * {act}")
+    print("\n2. Multi-Agent Mounts & Fenced Rules:")
+    for act in sync_res["actions"]:
+        print(f"  * {act}")
+    for warn in sync_res["warnings"]:
+        print(f"  [WARN] {warn}")
+    return 0
+
+
+def run_selftest(
+    engine_root: Path, home_dir: Path, rsi_home: Path
+) -> dict[str, Any]:
+    """Run 6 non-destructive end-to-end verification checks."""
+    checks: list[dict[str, Any]] = []
+    boundary_err = validate_rsi_home(engine_root, rsi_home)
+
+    # 1. engine_integrity
+    missing_engine: list[str] = []
+    if not (engine_root / "rules" / "AGENTS.md").exists():
+        missing_engine.append("rules/AGENTS.md")
+    for sk in CORE_ENGINE_SKILLS:
+        if not (engine_root / "skills" / sk / "SKILL.md").exists():
+            missing_engine.append(f"skills/{sk}/SKILL.md")
+    for tpl in CORE_OUI_TEMPLATES:
+        if not (engine_root / "templates" / "openui" / tpl).exists():
+            missing_engine.append(f"templates/openui/{tpl}")
+    tracked_local = [
+        rel for rel in list_tracked_files(engine_root) if is_local_private_file(Path(rel))
+    ]
+    selftest_leaks = [
+        p.name for p in engine_root.glob(".selftest-*")
+    ] if engine_root.exists() else []
+
+    if missing_engine or tracked_local or boundary_err or selftest_leaks:
+        reasons: list[str] = []
+        if missing_engine:
+            reasons.append(f"缺少核心引擎文件: {', '.join(missing_engine)}")
+        if tracked_local:
+            reasons.append(f"引擎仓跟踪了私有文件: {', '.join(tracked_local)}")
+        if boundary_err:
+            reasons.append("rsi_home 落入引擎目录内，存在污染风险")
+        if selftest_leaks:
+            reasons.append(f"引擎目录残留自检临时项: {', '.join(selftest_leaks)}")
+        checks.append(
+            {
+                "name": "engine_integrity",
+                "ok": False,
+                "detail": "；".join(reasons),
+                "remediation": "请确认引擎仓库完整克隆自 vayneluo/agent-toolbox 且个人目录位于引擎目录之外（如 ~/.agent-rsi）。",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "name": "engine_integrity",
+                "ok": True,
+                "detail": "只读引擎仓完整（规则、3 项核心技能与 3 套交互模板齐全，无隔离污染）。",
+                "remediation": None,
+            }
+        )
+
+    # 2. isolation_boundary
+    iso_ok = False
+    if boundary_err:
+        checks.append(
+            {
+                "name": "isolation_boundary",
+                "ok": False,
+                "detail": boundary_err,
+                "remediation": "请改用仓库外的个人目录（推荐默认 ~/.agent-rsi），重新运行 bootstrap。",
+            }
+        )
+    else:
+        required_personal = [
+            rsi_home / "config.json",
+            rsi_home / "rules" / "personal.md",
+            rsi_home / "learning" / "observations.jsonl",
+            rsi_home / "skills",
+            rsi_home / "sandboxes",
+        ]
+        missing_personal = [
+            str(p.relative_to(rsi_home).as_posix())
+            for p in required_personal
+            if not p.exists()
+        ]
+        if missing_personal:
+            checks.append(
+                {
+                    "name": "isolation_boundary",
+                    "ok": False,
+                    "detail": f"个人空间尚未完整初始化，缺少: {', '.join(missing_personal)}",
+                    "remediation": "请先运行 `python scripts/rsi.py bootstrap` 初始化 ~/.agent-rsi 目录。",
+                }
+            )
+        else:
+            probe = rsi_home / f".selftest-probe-{os.getpid()}-{time.time_ns()}.tmp"
+            try:
+                write_text(probe, "ok\n")
+                probe.unlink()
+                iso_ok = True
+                checks.append(
+                    {
+                        "name": "isolation_boundary",
+                        "ok": True,
+                        "detail": f"个人进化空间 ({rsi_home}) 独立可写，与只读引擎仓物理隔离。",
+                        "remediation": None,
+                    }
+                )
+            except OSError as exc:
+                checks.append(
+                    {
+                        "name": "isolation_boundary",
+                        "ok": False,
+                        "detail": f"个人空间不可写: {exc}",
+                        "remediation": f"请检查 {rsi_home} 的目录读写权限后重试。",
+                    }
+                )
+            finally:
+                if probe.exists():
+                    try:
+                        probe.unlink()
+                    except OSError:
+                        pass
+
+    # 3. ledger_roundtrip
+    if not iso_ok:
+        checks.append(
+            {
+                "name": "ledger_roundtrip",
+                "ok": False,
+                "detail": "因 isolation_boundary 未通过，已跳过记账闭环测试以避免写入错误目录。",
+                "remediation": "先修复 isolation_boundary 后重跑 selftest。",
+            }
+        )
+    else:
+        tmp_dir = rsi_home / f".selftest-ledger-{os.getpid()}-{time.time_ns()}"
+        try:
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            buf_out, buf_err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc_add = cmd_add(
+                    argparse.Namespace(
+                        bump=None,
+                        category="协作与输出",
+                        signal="ritual",
+                        scenario="自检验证：日常复盘闭环在独立空间完成暂存与升级。",
+                        action="验证后自动清理临时目录，保持真实账本零污染。",
+                        target="inbox",
+                        private_ref=["selftest-private-note"],
+                    ),
+                    engine_root,
+                    tmp_dir,
+                )
+                staged = read_jsonl(tmp_dir / "learning" / "staged.jsonl")
+                obs_id = staged[0]["id"] if staged else ""
+                rc_bump = cmd_add(
+                    argparse.Namespace(
+                        bump=obs_id,
+                        category=None,
+                        signal=None,
+                        scenario=None,
+                        action=None,
+                        target=None,
+                        private_ref=[],
+                    ),
+                    engine_root,
+                    tmp_dir,
+                )
+                staged_after_bump = read_jsonl(tmp_dir / "learning" / "staged.jsonl")
+
+                # Leak block check using dynamically assembled synthetic string
+                synth_ticket = "ACME" + "-" + "404"
+                rc_add_leak = cmd_add(
+                    argparse.Namespace(
+                        bump=None,
+                        category="排障与验证",
+                        signal="blindspot",
+                        scenario=f"处理 {synth_ticket} 时模拟触发敏感词拦截。",
+                        action="确认 promote 会拒绝含疑似工单号的条目。",
+                        target="inbox",
+                        private_ref=[],
+                    ),
+                    engine_root,
+                    tmp_dir,
+                )
+                staged_all = read_jsonl(tmp_dir / "learning" / "staged.jsonl")
+                leak_id = staged_all[-1]["id"] if len(staged_all) >= 2 else ""
+                rc_leak_blocked = cmd_promote(
+                    argparse.Namespace(
+                        obs_id=leak_id, status="confirmed", promoted_to=None
+                    ),
+                    engine_root,
+                    tmp_dir,
+                )
+                rc_promote = cmd_promote(
+                    argparse.Namespace(
+                        obs_id=obs_id, status="confirmed", promoted_to=None
+                    ),
+                    engine_root,
+                    tmp_dir,
+                )
+            confirmed = read_jsonl(tmp_dir / "learning" / "observations.jsonl")
+            inbox_path = tmp_dir / "learning" / "inbox.md"
+            inbox_ok = inbox_path.exists() and "自检验证：日常复盘闭环" in read_text(inbox_path)
+            roundtrip_ok = (
+                rc_add == 0
+                and rc_bump == 0
+                and rc_add_leak == 0
+                and rc_leak_blocked != 0
+                and rc_promote == 0
+                and len(staged_after_bump) == 1
+                and staged_after_bump[0]["hit_count"] == 2
+                and staged_after_bump[0]["status"] == "recurring"
+                and len(confirmed) == 1
+                and "private_refs" not in confirmed[0]
+                and inbox_ok
+            )
+            checks.append(
+                {
+                    "name": "ledger_roundtrip",
+                    "ok": roundtrip_ok,
+                    "detail": (
+                        "临时沙盒验证通过：add -> bump -> 敏感词拦截 -> promote -> inbox.md 渲染全链路正常。"
+                        if roundtrip_ok
+                        else "经验账本闭环测试未达到预期状态。"
+                    ),
+                    "remediation": None
+                    if roundtrip_ok
+                    else "请检查 scripts/rsi.py 与 ~/.agent-rsi 读写权限后重跑 selftest。",
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            checks.append(
+                {
+                    "name": "ledger_roundtrip",
+                    "ok": False,
+                    "detail": f"记账闭环测试异常: {exc}",
+                    "remediation": "请检查 Python 3.10+ 运行环境及 ~/.agent-rsi 目录权限。",
+                }
+            )
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # 4. openui_sandbox
+    if not iso_ok:
+        checks.append(
+            {
+                "name": "openui_sandbox",
+                "ok": False,
+                "detail": "因 isolation_boundary 未通过，已跳过交互沙盘编译测试。",
+                "remediation": "先修复 isolation_boundary 后重跑 selftest。",
+            }
+        )
+    else:
+        tmp_ui = rsi_home / f".selftest-ui-{os.getpid()}-{time.time_ns()}"
+        try:
+            tmp_ui.mkdir(parents=True, exist_ok=True)
+            tpl_path = engine_root / "templates" / "openui" / "architecture-tradeoff.oui"
+            source = read_text(tpl_path)
+            syntax_issues = validate_oui_source(source)
+            out_html = tmp_ui / "test.html"
+            if syntax_issues:
+                checks.append(
+                    {
+                        "name": "openui_sandbox",
+                        "ok": False,
+                        "detail": f"模板语法校验失败: {'; '.join(syntax_issues)}",
+                        "remediation": "请更新引擎仓库获取完整的 templates/openui/*.oui 模板。",
+                    }
+                )
+            else:
+                html_text = build_sandbox_html(source, "Selftest Sandbox", orca_mode=False)
+                write_text(out_html, html_text)
+                rendered = read_text(out_html)
+                ui_ok = (
+                    "<!doctype html>" in rendered.lower()
+                    and "拍板回执栏" in rendered
+                    and "openui-bundle.min.js" in rendered
+                )
+                checks.append(
+                    {
+                        "name": "openui_sandbox",
+                        "ok": ui_ok,
+                        "detail": (
+                            "离线交互拍板沙盘编译通过（HTML、拍板回执栏与 OpenUI 运行时完整）。"
+                            if ui_ok
+                            else "编译产物缺少必需的交互沙盘结构。"
+                        ),
+                        "remediation": None
+                        if ui_ok
+                        else "请检查 templates/openui/architecture-tradeoff.oui 与 render-ui 实现。",
+                    }
+                )
+        except Exception as exc:  # noqa: BLE001
+            checks.append(
+                {
+                    "name": "openui_sandbox",
+                    "ok": False,
+                    "detail": f"沙盘编译异常: {exc}",
+                    "remediation": "请检查引擎 templates/openui 目录完整性与写入权限。",
+                }
+            )
+        finally:
+            shutil.rmtree(tmp_ui, ignore_errors=True)
+
+    # 5. agent_mounts
+    diag = diagnose_agents(engine_root, home_dir, rsi_home)
+    all_splits: list[str] = []
+    for ag_name, info in diag.items():
+        splits = info.get("splitBrain") or (
+            info["skills"].get("splitBrain")
+            if isinstance(info.get("skills"), dict)
+            else []
+        )
+        for sp in splits or []:
+            all_splits.append(f"{ag_name}:{sp.get('skill', '?')}->{sp.get('pointsTo', '?')}")
+
+    configured_agents: list[str] = []
+    cfg_path = rsi_home / "config.json"
+    if cfg_path.exists():
+        try:
+            loaded_cfg = json.loads(read_text(cfg_path))
+            if isinstance(loaded_cfg, dict) and isinstance(loaded_cfg.get("agents"), list):
+                configured_agents = [str(a) for a in loaded_cfg["agents"]]
+        except ValueError:
+            configured_agents = []
+
+    installed_agents = [
+        ag for ag, info in diag.items() if info.get("state") == "installed"
+    ]
+    missing_configured = [
+        ag
+        for ag in configured_agents
+        if ag in diag and diag[ag].get("state") != "installed"
+    ]
+    if all_splits:
+        checks.append(
+            {
+                "name": "agent_mounts",
+                "ok": False,
+                "detail": f"检测到旧路径分叉链接: {', '.join(all_splits)}",
+                "remediation": "请运行 `python scripts/rsi.py sync --agents auto` 自动修复旧软链指向。",
+            }
+        )
+    elif not installed_agents or missing_configured:
+        detail = (
+            f"已配置客户端尚未完成挂载: {', '.join(missing_configured)}"
+            if missing_configured
+            else "未检测到任何已完成挂载的客户端。"
+        )
+        checks.append(
+            {
+                "name": "agent_mounts",
+                "ok": False,
+                "detail": detail,
+                "remediation": "请运行 `python scripts/rsi.py bootstrap` 完成技能挂载与规则围栏同步。",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "name": "agent_mounts",
+                "ok": True,
+                "detail": f"客户端挂载健康（已就绪: {', '.join(installed_agents)}，0 个冲突/分叉链接）。",
+                "remediation": None,
+            }
+        )
+
+    # 6. privacy_guard
+    synth_samples = "\n".join(
+        [
+            "ACME" + "-" + "901",
+            "C:" + "\\Users\\" + "demo\\repo",
+            "/Users/" + "demo/repo",
+            "192." + "168." + "1.20",
+            "sk-" + "selftest1234567890abcd",
+        ]
+    )
+    caught_kinds = {f["kind"] for f in scan_text_for_leaks(synth_samples, "selftest")}
+    required_kinds = {"ticket_key", "local_path", "private_ip", "secret-sk"}
+    missing_kinds = sorted(required_kinds - caught_kinds)
+
+    doc_report = run_doctor(engine_root)
+    engine_leaks = [e for e in doc_report["errors"] if e.get("kind") in LEAK_KINDS]
+
+    if missing_kinds or engine_leaks:
+        parts_err: list[str] = []
+        if missing_kinds:
+            parts_err.append(f"隐私拦截器漏检类型: {', '.join(missing_kinds)}")
+        if engine_leaks:
+            parts_err.append(f"引擎目录检出 {len(engine_leaks)} 条疑似泄密项")
+        checks.append(
+            {
+                "name": "privacy_guard",
+                "ok": False,
+                "detail": "；".join(parts_err),
+                "remediation": "请运行 `python scripts/rsi.py doctor` 查看详情并清理引擎目录中的敏感内容。",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "name": "privacy_guard",
+                "ok": True,
+                "detail": f"隐私体检防线有效（合成敏感样本全拦截，引擎仓 {doc_report['scannedFiles']} 个文件 0 泄密）。",
+                "remediation": None,
+            }
+        )
+
+    passed = sum(1 for c in checks if c["ok"])
+    total = len(checks)
+    return {
+        "ok": passed == total,
+        "passed": passed,
+        "total": total,
+        "engineRoot": str(engine_root.resolve()),
+        "rsiHome": str(rsi_home.resolve()),
+        "checks": checks,
+    }
+
+
+def cmd_selftest(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    home_dir = resolve_home_dir(args)
+    report = run_selftest(engine_root, home_dir, rsi_home)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0 if report["ok"] else 1
+
+    print(f"=== AgentRSI Selftest ({report['passed']}/{report['total']}) ===")
+    print(f"Engine Repo (RO) : {report['engineRoot']}")
+    print(f"Personal RSI (RW): {report['rsiHome']}")
+    for chk in report["checks"]:
+        tag = "PASS" if chk["ok"] else "FAIL"
+        print(f"  [{tag}] {chk['name']}: {chk['detail']}")
+        if not chk["ok"] and chk.get("remediation"):
+            print(f"         -> 修复建议: {chk['remediation']}")
+    if report["ok"]:
+        print(f"SELFTEST PASS ({report['passed']}/{report['total']})")
+        return 0
+    print(f"SELFTEST FAIL ({report['passed']}/{report['total']})")
+    return 1
 
 
 # ---------------------------------------------------------------------------
@@ -2440,10 +3706,31 @@ table.oui-table tr:last-child td {{ border-bottom: none; }}
 """
 
 
-def cmd_render_ui(args: argparse.Namespace, repo_root: Path) -> int:
-    oui_path = Path(args.oui_path)
-    if not oui_path.is_absolute():
-        oui_path = (Path.cwd() / oui_path).resolve()
+def _resolve_oui_path(raw_path: str, engine_root: Path) -> Path:
+    cand = Path(raw_path)
+    if cand.is_absolute():
+        return cand
+    cwd_cand = (Path.cwd() / cand).resolve()
+    if cwd_cand.exists():
+        return cwd_cand
+    tpl_dir = engine_root / "templates" / "openui"
+    tpl_cand = (tpl_dir / raw_path).resolve()
+    if tpl_cand.exists():
+        return tpl_cand
+    if not raw_path.endswith(".oui"):
+        tpl_oui = (tpl_dir / f"{raw_path}.oui").resolve()
+        if tpl_oui.exists():
+            return tpl_oui
+    eng_cand = (engine_root / cand).resolve()
+    if eng_cand.exists():
+        return eng_cand
+    return cwd_cand
+
+
+def cmd_render_ui(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    oui_path = _resolve_oui_path(args.oui_path, engine_root)
     if not oui_path.exists():
         print(f"Error: .oui file not found: {oui_path}", file=sys.stderr)
         return 1
@@ -2479,9 +3766,17 @@ def cmd_render_ui(args: argparse.Namespace, repo_root: Path) -> int:
                 candidate = scratch_dir / f"{safe_stem}-{short_hash}.html"
             out_path = candidate
         else:
-            out_path = repo_root / "learning" / f"{oui_path.stem}.local.html"
+            err_msg = validate_rsi_home(engine_root, rsi_home)
+            if err_msg:
+                print(f"Error: {err_msg}", file=sys.stderr)
+                return 2
+            out_path = rsi_home / "sandboxes" / f"{oui_path.stem}.html"
     else:
-        out_path = repo_root / "learning" / f"{oui_path.stem}.local.html"
+        err_msg = validate_rsi_home(engine_root, rsi_home)
+        if err_msg:
+            print(f"Error: {err_msg}", file=sys.stderr)
+            return 2
+        out_path = rsi_home / "sandboxes" / f"{oui_path.stem}.html"
 
     write_text(out_path, html_text)
     size_kb = len(html_text.encode("utf-8")) / 1024
@@ -2493,22 +3788,42 @@ def cmd_render_ui(args: argparse.Namespace, repo_root: Path) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Subcommand: dashboard (Local Interactive Triage Board)
+# Subcommand: dashboard (Personal Interactive Triage Board)
 # ---------------------------------------------------------------------------
 
 
-def build_dashboard_html(repo_root: Path) -> str:
-    public_rows = read_jsonl(repo_root / "learning" / "observations.jsonl")
-    local_rows = read_jsonl(repo_root / "learning" / "ledger.local.jsonl")
-    status = build_status_report(repo_root, Path.home())
+def build_dashboard_html(
+    engine_root: Path,
+    rsi_home: Path | None = None,
+    home_dir: Path | None = None,
+) -> str:
+    effective_home = home_dir if home_dir is not None else Path.home().resolve()
+    effective_rsi_home = (
+        rsi_home.resolve()
+        if rsi_home is not None
+        else (effective_home / ".agent-rsi").resolve()
+    )
+    staged_rows = read_jsonl(effective_rsi_home / "learning" / "staged.jsonl")
+    personal_obs_rows = read_jsonl(effective_rsi_home / "learning" / "observations.jsonl")
+    status = build_status_report(engine_root, effective_home, effective_rsi_home)
+    combined_skills = [
+        {**s, "scope": "engine"} for s in status["engineRepo"]["skills"]
+    ] + [
+        {**s, "scope": "personal"} for s in status["personalSpace"]["personalSkills"]
+    ]
     payload = {
         "generatedAt": dt.date.today().isoformat(),
-        "publicLedger": status["publicLedger"],
-        "localFunnel": status["localFunnel"],
-        "rules": status["rules"],
-        "skills": status["skills"],
-        "localCandidates": local_rows,
-        "publicObservations": public_rows,
+        "version": VERSION,
+        "engineRoot": str(engine_root.resolve()),
+        "rsiHome": str(effective_rsi_home),
+        "publicLedger": status["personalSpace"]["confirmedLedger"],
+        "engineLedger": status["engineRepo"]["publicLedger"],
+        "localFunnel": status["personalSpace"]["stagedFunnel"],
+        "rules": status["engineRepo"]["rules"],
+        "personalRules": status["personalSpace"]["personalRules"],
+        "skills": combined_skills,
+        "localCandidates": staged_rows,
+        "publicObservations": personal_obs_rows,
     }
     safe_json = (
         json.dumps(payload, ensure_ascii=False)
@@ -2521,7 +3836,7 @@ def build_dashboard_html(repo_root: Path) -> str:
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AgentRSI Local Triage Dashboard</title>
+<title>AgentRSI 个人复盘与健康看板</title>
 <style>
 :root {{
   --bg: #ffffff; --fg: #111114; --surface: #f6f6f7; --line: rgba(17,17,20,.12);
@@ -2564,17 +3879,17 @@ th {{ font: 600 11px/1.2 var(--mono); color: var(--muted); background: var(--sur
   </div>
   <div id="kpis" class="kpis"></div>
   <section class="panel">
-    <h2>1. 本地待确认候选（ledger.local.jsonl）批量裁决</h2>
+    <h2>1. 个人待确认候选（~/.agent-rsi/learning/staged.jsonl）批量裁决</h2>
     <div id="candidates"></div>
     <pre id="batch-cmd"></pre>
     <div><button id="copy-btn" class="btn" type="button">复制批量命令与聊天回执</button></div>
   </section>
   <section class="panel">
-    <h2>2. 技能预算与血缘健康</h2>
+    <h2>2. 技能预算与血缘健康（官方引擎 + 个人扩展）</h2>
     <div id="skills"></div>
   </section>
   <section class="panel">
-    <h2>3. 公开脱敏台账（observations.jsonl）</h2>
+    <h2>3. 已确认个人台账（~/.agent-rsi/learning/observations.jsonl）</h2>
     <input id="search" type="search" placeholder="按编号、类别、场景或建议动作筛选..." />
     <div id="public-table"></div>
   </section>
@@ -2592,15 +3907,15 @@ th {{ font: 600 11px/1.2 var(--mono); color: var(--muted); background: var(--sur
   }}
 
   const data = JSON.parse(document.getElementById("dash-data").textContent);
-  document.getElementById("meta").textContent = `generated ${{data.generatedAt}} · public ${{data.publicLedger.total}} · local ${{data.localFunnel.total}}`;
+  document.getElementById("meta").textContent = `generated ${{data.generatedAt}} · confirmed ${{data.publicLedger.total}} · staged ${{data.localFunnel.total}}`;
 
   const kpis = [
-    ["公开观察总数", data.publicLedger.total],
+    ["已确认个人经验", data.publicLedger.total],
     ["已记录血缘", `${{data.publicLedger.promotedWithLineage}} (${{Math.round(data.publicLedger.lineageRatio * 100)}}%)`],
-    ["本地待确认", data.localFunnel.pending],
+    ["待确认候选", data.localFunnel.pending],
     ["重复观察 (>=2)", data.localFunnel.recurring],
     ["超 30 天单次", data.localFunnel.staleOver30d],
-    ["内置技能数", data.skills.length],
+    ["技能总数", data.skills.length],
   ];
   document.getElementById("kpis").innerHTML = kpis.map(([l, v]) =>
     `<div class="kpi"><div class="lbl">${{esc(l)}}</div><div class="val">${{esc(v)}}</div></div>`
@@ -2631,11 +3946,11 @@ th {{ font: 600 11px/1.2 var(--mono); color: var(--muted); background: var(--sur
     }});
     cmdEl.textContent = cli.length
       ? `# CLI 执行\\n${{cli.join("\\n")}}\\n\\n# 或直接回复 Agent\\n${{chat.join("; ")}}`
-      : "# 当前没有选中的本地待复盘候选。";
+      : "# 当前没有选中的待复盘候选。";
   }}
 
   if (!cands.length) {{
-    candEl.innerHTML = `<div class="meta">当前本地账本为空或已全部裁决。使用 python scripts/rsi.py add 记录新候选。</div>`;
+    candEl.innerHTML = `<div class="meta">当前待确认候选为空或已全部裁决。使用 python scripts/rsi.py add 记录新候选。</div>`;
   }} else {{
     candEl.innerHTML = "";
     cands.forEach((c, idx) => {{
@@ -2649,12 +3964,12 @@ th {{ font: 600 11px/1.2 var(--mono); color: var(--muted); background: var(--sur
         <div>${{esc(c.scenario)}}</div>
         <div class="meta">建议：${{esc(c.action)}}</div>
         <div>去向：<select>
-          <option value="confirmed">公开账本（observations.jsonl）</option>
-          <option value="rules/AGENTS.md">公共规则（rules/AGENTS.md）</option>
+          <option value="confirmed">个人经验库（observations.jsonl）</option>
+          <option value="rules/personal.md">个人协作偏好（rules/personal.md）</option>
           <option value="skills/jira-issue-delivery/SKILL.md">Skill · jira-issue-delivery</option>
           <option value="skills/rsi-steward/SKILL.md">Skill · rsi-steward</option>
           <option value="skills/openui-workbench/SKILL.md">Skill · openui-workbench</option>
-          <option value="local_only">仅本地保留（local_only）</option>
+          <option value="local_only">仅保留在暂存区（local_only）</option>
           <option value="archived">归档（archived）</option>
         </select></div>`;
       box.querySelector("input").addEventListener("change", (e) => {{ choices[idx].checked = e.target.checked; updateBatch(); }});
@@ -2668,8 +3983,8 @@ th {{ font: 600 11px/1.2 var(--mono); color: var(--muted); background: var(--sur
     try {{ await navigator.clipboard.writeText(cmdEl.textContent); }} catch (_) {{}}
   }});
 
-  document.getElementById("skills").innerHTML = `<table><thead><tr><th>Skill</th><th>行数 / 120 预算</th><th>状态</th><th>血缘沉淀数</th></tr></thead><tbody>` +
-    data.skills.map((s) => `<tr><td><code>${{esc(s.id)}}</code></td><td>${{esc(s.lines)}} / ${{esc(s.softLimit)}}</td><td>${{esc(String(s.status || "").toUpperCase())}}</td><td>${{esc(s.promotedCount)}}</td></tr>`).join("") +
+  document.getElementById("skills").innerHTML = `<table><thead><tr><th>来源</th><th>Skill</th><th>行数 / 120 预算</th><th>状态</th><th>血缘沉淀数</th></tr></thead><tbody>` +
+    data.skills.map((s) => `<tr><td><span class="tag">${{esc(s.scope || "engine")}}</span></td><td><code>${{esc(s.id)}}</code></td><td>${{esc(s.lines)}} / ${{esc(s.softLimit)}}</td><td>${{esc(String(s.status || "").toUpperCase())}}</td><td>${{esc(s.promotedCount)}}</td></tr>`).join("") +
     `</tbody></table>`;
 
   const pubEl = document.getElementById("public-table");
@@ -2691,13 +4006,20 @@ th {{ font: 600 11px/1.2 var(--mono); color: var(--muted); background: var(--sur
 """
 
 
-def cmd_dashboard(args: argparse.Namespace, repo_root: Path) -> int:
+def cmd_dashboard(
+    args: argparse.Namespace, engine_root: Path, rsi_home: Path
+) -> int:
+    err_msg = validate_rsi_home(engine_root, rsi_home)
+    if err_msg:
+        print(f"Error: {err_msg}", file=sys.stderr)
+        return 2
+    home_dir = resolve_home_dir(args)
     out_path = (
         Path(args.out).resolve()
         if args.out
-        else repo_root / "learning" / "dashboard.local.html"
+        else rsi_home / "learning" / "dashboard.html"
     )
-    html_text = build_dashboard_html(repo_root)
+    html_text = build_dashboard_html(engine_root, rsi_home=rsi_home, home_dir=home_dir)
     write_text(out_path, html_text)
     print(f"[dashboard] generated {out_path}")
     return 0
@@ -2724,7 +4046,7 @@ def cmd_init_fork(args: argparse.Namespace, repo_root: Path) -> int:
             "category": "协作与输出",
             "signal_type": "ritual",
             "scenario": "Fork 本仓库搭建个人 AgentRSI 经验库时的初始占位条目。",
-            "action": "日常协作中将高信噪比纠偏与取舍通过 rsi.py add 记入本地账本，确认脱敏后通过 rsi.py promote 沉淀到此公开台账。",
+            "action": "日常协作中将高信噪比纠偏与取舍通过 rsi.py add 记入个人空间，确认脱敏后通过 rsi.py promote 与 publish 沉淀。",
             "status": "confirmed",
             "status_label": STATUS_LABELS["confirmed"],
             "hit_count": 1,
@@ -2736,7 +4058,7 @@ def cmd_init_fork(args: argparse.Namespace, repo_root: Path) -> int:
     local_ledger = repo_root / "learning" / "ledger.local.jsonl"
     if local_ledger.exists():
         local_ledger.unlink()
-    render_artifacts(repo_root)
+    render_engine_artifacts(repo_root)
     print("[init-fork] reset observations.jsonl -> OBS-0001 and re-rendered derived files.")
     return 0
 
@@ -2749,20 +4071,52 @@ def cmd_init_fork(args: argparse.Namespace, repo_root: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rsi.py",
-        description="AgentRSI (Agent Toolbox 2.0) — personal RSI ledger, doctor, OpenUI sandbox & multi-agent sync CLI.",
+        description="AgentRSI (Agent Toolbox 2.1) — isolated personal RSI space (~/.agent-rsi), bootstrap, selftest, OpenUI sandbox & multi-agent sync CLI.",
     )
     parser.add_argument(
         "--root",
         default=None,
-        help="Override repository root (defaults to parent of scripts/).",
+        help="Override read-only engine repository root (defaults to parent of scripts/).",
+    )
+    parser.add_argument(
+        "--rsi-home",
+        default=None,
+        help="Override personal evolution space directory (defaults to $AGENT_RSI_HOME or <home>/.agent-rsi).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_status = sub.add_parser("status", help="Show ledger funnel, budget health & multi-agent sync status.")
+    p_boot = sub.add_parser(
+        "bootstrap",
+        help="Initialize isolated ~/.agent-rsi personal space and mount engine + personal extensions to agents.",
+    )
+    p_boot.add_argument(
+        "--agents",
+        default="auto",
+        help="auto (detect installed), all, or comma-separated subset of agy,codex,claude,cursor.",
+    )
+    p_boot.add_argument("--home", default=None, help="Override user home directory.")
+    p_boot.add_argument(
+        "--dry-run", action="store_true", help="Preview changes without modifying filesystem."
+    )
+
+    p_self = sub.add_parser(
+        "selftest",
+        help="Run 6 non-destructive end-to-end verification checks on engine isolation, ledger, sandbox & mounts.",
+    )
+    p_self.add_argument("--home", default=None, help="Override user home directory.")
+    p_self.add_argument("--json", action="store_true", help="Emit JSON report.")
+
+    p_status = sub.add_parser(
+        "status",
+        help="Show personal space funnel, engine budgets & multi-agent sync status.",
+    )
     p_status.add_argument("--json", action="store_true", help="Emit JSON output.")
     p_status.add_argument("--home", default=None, help="Override user home directory for diagnostics.")
 
-    p_add = sub.add_parser("add", help="Stage a new observation or bump hit_count in learning/ledger.local.jsonl.")
+    p_add = sub.add_parser(
+        "add",
+        help="Stage a new observation or bump hit_count in ~/.agent-rsi/learning/staged.jsonl.",
+    )
     p_add.add_argument("--category", default=None, help="Observation category.")
     p_add.add_argument("--signal", choices=VALID_SIGNALS, default=None, help="High-SNR signal type.")
     p_add.add_argument("--scenario", default=None, help="Desensitized trigger scenario & evidence.")
@@ -2771,7 +4125,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--private-ref", action="append", default=[], help="Local-only private reference (stripped on promote).")
     p_add.add_argument("--bump", default=None, help="Increment hit_count of an existing OBS-ID.")
 
-    p_promote = sub.add_parser("promote", help="Confirm/promote/archive an observation with leak check & render.")
+    p_promote = sub.add_parser(
+        "promote",
+        help="Confirm/promote/archive a personal observation with leak check & render personal inbox.",
+    )
     p_promote.add_argument("obs_id", help="Observation ID (e.g. OBS-20261211-04).")
     p_promote.add_argument(
         "--status",
@@ -2779,24 +4136,56 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Target status.",
     )
-    p_promote.add_argument("--promoted-to", default=None, help="Relative repo path where rule/skill landed.")
+    p_promote.add_argument("--promoted-to", default=None, help="Relative path where rule/skill landed.")
 
-    sub.add_parser("render", help="Deterministically render learning/inbox.md and site/ledger-data.js.")
+    p_render = sub.add_parser(
+        "render",
+        help="Render personal ~/.agent-rsi/learning/inbox.md (or engine repo artifacts with --engine).",
+    )
+    p_render.add_argument(
+        "--engine",
+        action="store_true",
+        help="Maintainer mode: render engine learning/inbox.md and site/ledger-data.js.",
+    )
 
-    p_rui = sub.add_parser("render-ui", help="Compile a .oui OpenUI Lang file into a standalone interactive HTML sandbox.")
-    p_rui.add_argument("oui_path", help="Path to .oui OpenUI Lang source file.")
+    p_rui = sub.add_parser(
+        "render-ui",
+        help="Compile a .oui OpenUI Lang file into a standalone interactive HTML sandbox.",
+    )
+    p_rui.add_argument("oui_path", help="Path to .oui file or template name in templates/openui/.")
     p_rui.add_argument("--out", default=None, help="Output HTML file path.")
     p_rui.add_argument("--title", default=None, help="Sandbox page title.")
     p_rui.add_argument("--orca", action="store_true", help="Write to $ORCA_CHAT_SCRATCH_DIR and print ::orca-visual tag.")
 
-    p_dash = sub.add_parser("dashboard", help="Generate gitignored local triage dashboard HTML.")
-    p_dash.add_argument("--out", default=None, help="Output HTML path (default: learning/dashboard.local.html).")
+    p_dash = sub.add_parser(
+        "dashboard",
+        help="Generate personal triage dashboard HTML (default: ~/.agent-rsi/learning/dashboard.html).",
+    )
+    p_dash.add_argument("--out", default=None, help="Output HTML path.")
+    p_dash.add_argument("--home", default=None, help="Override user home directory.")
 
-    p_doc = sub.add_parser("doctor", help="Audit workspace for leaks, tracked local files, budgets & render drift.")
+    p_pub = sub.add_parser(
+        "publish",
+        help="Maintainer mode: upstream a confirmed desensitized OBS-ID or personal skill into engine repo.",
+    )
+    p_pub.add_argument("target", help="Personal observation ID (OBS-...) or personal skill name.")
+    p_pub.add_argument("--yes", action="store_true", help="Confirm writing to engine repository.")
+
+    p_doc = sub.add_parser(
+        "doctor",
+        help="Audit engine workspace for leaks, tracked local files, budgets & render drift.",
+    )
     p_doc.add_argument("--json", action="store_true", help="Emit JSON report.")
 
-    p_sync = sub.add_parser("sync", help="Live-link canonical skills/plugins and fenced rules across coding agents.")
-    p_sync.add_argument("--agents", default="all", help="all or comma-separated subset of agy,codex,claude,cursor.")
+    p_sync = sub.add_parser(
+        "sync",
+        help="Live-link engine + personal skills and fenced rules across coding agents.",
+    )
+    p_sync.add_argument(
+        "--agents",
+        default="all",
+        help="all, auto, or comma-separated subset of agy,codex,claude,cursor.",
+    )
     p_sync.add_argument("--home", default=None, help="Override user home directory.")
     p_sync.add_argument("--dry-run", action="store_true", help="Preview changes without modifying filesystem.")
 
@@ -2810,30 +4199,46 @@ def main(argv: list[str] | None = None) -> int:
     configure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
-    repo_root = Path(args.root).resolve() if args.root else default_repo_root()
+    engine_root = Path(args.root).resolve() if args.root else default_repo_root()
+    home_dir = resolve_home_dir(args)
+    rsi_home = resolve_rsi_home(args, home_dir=home_dir)
 
+    if args.command == "bootstrap":
+        return cmd_bootstrap(args, engine_root, rsi_home)
+    if args.command == "selftest":
+        return cmd_selftest(args, engine_root, rsi_home)
     if args.command == "status":
-        return cmd_status(args, repo_root)
+        return cmd_status(args, engine_root, rsi_home)
     if args.command == "add":
-        return cmd_add(args, repo_root)
+        return cmd_add(args, engine_root, rsi_home)
     if args.command == "promote":
-        return cmd_promote(args, repo_root)
+        return cmd_promote(args, engine_root, rsi_home)
     if args.command == "render":
-        res = render_artifacts(repo_root)
-        print(
-            f"[render] {res['count']} observations -> learning/inbox.md & site/ledger-data.js"
-        )
+        if args.engine:
+            res = render_engine_artifacts(engine_root)
+            print(
+                f"[render --engine] {res['count']} observations -> learning/inbox.md & site/ledger-data.js"
+            )
+            return 0
+        err_msg = validate_rsi_home(engine_root, rsi_home)
+        if err_msg:
+            print(f"Error: {err_msg}", file=sys.stderr)
+            return 2
+        res = render_personal_inbox(rsi_home)
+        print(f"[render] {res['count']} personal observations -> {res['inbox']}")
         return 0
     if args.command == "render-ui":
-        return cmd_render_ui(args, repo_root)
+        return cmd_render_ui(args, engine_root, rsi_home)
     if args.command == "dashboard":
-        return cmd_dashboard(args, repo_root)
+        return cmd_dashboard(args, engine_root, rsi_home)
+    if args.command == "publish":
+        return cmd_publish(args, engine_root, rsi_home)
     if args.command == "doctor":
-        return cmd_doctor(args, repo_root)
+        return cmd_doctor(args, engine_root)
     if args.command == "sync":
-        return cmd_sync(args, repo_root)
+        return cmd_sync(args, engine_root, rsi_home)
     if args.command == "init-fork":
-        return cmd_init_fork(args, repo_root)
+        return cmd_init_fork(args, engine_root)
     return 2
 
 
