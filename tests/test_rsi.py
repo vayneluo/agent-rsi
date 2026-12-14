@@ -2723,6 +2723,93 @@ class TestAgentRSI(unittest.TestCase):
                 git_calls,
             )
 
+    def test_l1_noise_gate_and_plain_chinese_destination_guidance(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            rsi_home = base / "home" / ".agent-rsi"
+
+            # 1. Single-occurrence `inbox` technical observation -> silent staging (no L1 prompt)
+            code1, out1, err1 = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "add",
+                    "--category",
+                    "编码与审查",
+                    "--signal",
+                    "blindspot",
+                    "--scenario",
+                    "合并主线新增的正文过滤正则时虽无代码冲突，但误拦了新分支正常代码块。",
+                    "--action",
+                    "合并双方均改过文本过滤或校验链路的分支后，交叉核对过滤边界并补跑双方单测。",
+                    "--target",
+                    "inbox",
+                ]
+            )
+            self.assertEqual(code1, 0, msg=err1)
+            self.assertIn("[L1 静默暂存]", out1)
+            self.assertIn("记入经验备忘", out1)
+            self.assertIn("请勿在回复末尾附加 L1 尾注", out1)
+
+            staged = rsi.read_jsonl(rsi_home / "learning" / "staged.jsonl")
+            self.assertEqual(len(staged), 1)
+            obs_id = staged[0]["id"]
+            self.assertFalse(rsi.should_surface_l1_hint(staged[0]))
+
+            # 2. Same `inbox` pattern recurs (hit_count >= 2) -> surface plain-Chinese L1 guidance
+            code_bump, out_bump, err_bump = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "add",
+                    "--bump",
+                    obs_id,
+                ]
+            )
+            self.assertEqual(code_bump, 0, msg=err_bump)
+            self.assertIn("[L1 提示指引]", out_bump)
+            self.assertIn("因<当轮具体起因> → 后续<大白话可执行做法>", out_bump)
+            self.assertIn("拟去向：记入经验备忘", out_bump)
+
+            # 3. Direct user correction (`target=rule`) -> immediately surface plain-Chinese L1 guidance
+            code2, out2, err2 = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "add",
+                    "--category",
+                    "协作与编排",
+                    "--signal",
+                    "correction",
+                    "--scenario",
+                    "用户明确要求实施前必须先落盘技术规范文档再派发子任务。",
+                    "--action",
+                    "方案确认后先编写正式技术规范文档，再派发执行并执行独立代码审查。",
+                    "--target",
+                    "rule",
+                ]
+            )
+            self.assertEqual(code2, 0, msg=err2)
+            self.assertIn("[L1 提示指引]", out2)
+            self.assertIn("拟去向：写入个人全局规矩", out2)
+
+            # 4. Rules & steward skill both enforce cause->action plain Chinese and Chinese target labels
+            rules_text = (REPO_ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+            steward_text = (REPO_ROOT / "skills" / "rsi-steward" / "SKILL.md").read_text(encoding="utf-8")
+            for doc in (rules_text, steward_text):
+                self.assertIn("写入个人全局规矩", doc)
+                self.assertIn("提炼为个人技能", doc)
+                self.assertIn("写入当前项目约定", doc)
+                self.assertIn("记入经验备忘", doc)
+                self.assertNotIn("（建议去向：skill/rule/inbox/local）", doc)
+
 
 if __name__ == "__main__":
     unittest.main()

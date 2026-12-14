@@ -44,6 +44,18 @@ STATUS_LABELS: dict[str, str] = {
     "local_only": "仅本地",
     "archived": "已归档",
 }
+SIGNAL_LABELS: dict[str, str] = {
+    "correction": "显式纠偏",
+    "decision": "方案拍板",
+    "blindspot": "排障/审查盲区",
+    "ritual": "高频交付仪式",
+}
+TARGET_LABELS: dict[str, str] = {
+    "rule": "写入个人全局规矩",
+    "skill": "提炼为个人技能",
+    "local": "写入当前项目约定",
+    "inbox": "记入经验备忘",
+}
 
 VERSION = "2.1.0"
 RSI_HOME_ENV = "AGENT_RSI_HOME"
@@ -1149,6 +1161,51 @@ def next_observation_id(
     return f"{prefix}{max_seq + 1:02d}"
 
 
+def resolve_effective_target(entry: dict[str, Any]) -> str:
+    raw = str(entry.get("target") or "").strip().lower()
+    if raw:
+        return raw
+    if entry.get("signal_type") == "correction":
+        return "rule"
+    return "inbox"
+
+
+def format_target_label(target: str | None, signal_type: str | None = None) -> str:
+    raw = (target or "").strip()
+    key = raw.lower()
+    if not key:
+        key = "rule" if signal_type == "correction" else "inbox"
+    return TARGET_LABELS.get(key, f"自定义去向（{raw}）" if raw else TARGET_LABELS["inbox"])
+
+
+def should_surface_l1_hint(entry: dict[str, Any]) -> bool:
+    """Return True only when a staged candidate warrants an L1 end-of-reply prompt.
+
+    Single-occurrence `inbox` observations (`hit_count < 2`) remain silent in
+    `staged.jsonl` so users are not bothered by low-context code details.
+    """
+    hits = int(entry.get("hit_count", 1) or 1)
+    if resolve_effective_target(entry) == "inbox" and hits < 2:
+        return False
+    return True
+
+
+def format_l1_cli_guidance(entry: dict[str, Any]) -> str:
+    hits = int(entry.get("hit_count", 1) or 1)
+    eff_target = resolve_effective_target(entry)
+    label = format_target_label(eff_target, str(entry.get("signal_type") or ""))
+    if not should_surface_l1_hint(entry):
+        return (
+            f"[L1 静默暂存] 单次备忘观察（拟去向：{label}, hit={hits}）："
+            "本轮请勿在回复末尾附加 L1 尾注打扰用户，待重现或 /learn 时集中复盘。"
+        )
+    return (
+        "[L1 提示指引] 请结合当轮具体上下文用大白话（禁生造缩写黑话与英文枚举）在末尾附尾注："
+        f"💡 [RSI 候选] ① 因<当轮具体起因> → 后续<大白话可执行做法>（拟去向：{label}）。"
+        "回复「沉淀 1」入库，忽略则暂存个人空间。"
+    )
+
+
 def cmd_add(
     args: argparse.Namespace, engine_root: Path, rsi_home: Path
 ) -> int:
@@ -1183,6 +1240,7 @@ def cmd_add(
                     f"[add --bump] {target_id} hit_count={row['hit_count']} "
                     f"status={row['status']} ({staged_path})"
                 )
+                print(format_l1_cli_guidance(row))
                 return 0
         for row in confirmed_rows:
             if row.get("id") == target_id:
@@ -1207,6 +1265,7 @@ def cmd_add(
                 print(
                     f"[add --bump] {target_id} staged in personal space with hit_count={staged['hit_count']}"
                 )
+                print(format_l1_cli_guidance(staged))
                 return 0
         print(f"Error: observation ID '{target_id}' not found.", file=sys.stderr)
         return 1
@@ -1250,6 +1309,7 @@ def cmd_add(
     staged_rows.append(entry)
     write_jsonl(staged_path, staged_rows)
     print(f"[add] staged {obs_id} -> {staged_path}")
+    print(format_l1_cli_guidance(entry))
     return 0
 
 
@@ -5230,8 +5290,26 @@ th {{ font: 600 11px/1.2 var(--mono); color: var(--muted); background: var(--sur
   const cands = data.localCandidates.filter((c) => ["observed", "recurring"].includes(c.status));
   const candEl = document.getElementById("candidates");
   const cmdEl = document.getElementById("batch-cmd");
+  const SIGNAL_CN = {{
+    correction: "显式纠偏",
+    decision: "方案拍板",
+    blindspot: "排障/审查盲区",
+    ritual: "高频交付仪式",
+  }};
+  const TARGET_CN = {{
+    rule: "写入个人全局规矩",
+    skill: "提炼为个人技能",
+    local: "写入当前项目约定",
+    inbox: "记入经验备忘",
+  }};
+  function defaultDestFor(c) {{
+    const t = String(c.target || "").toLowerCase();
+    if (t === "rule") return "rules/personal.md";
+    if (t === "local") return "local_only";
+    return "confirmed";
+  }}
   const choices = cands.map((c, idx) => ({{
-    index: idx + 1, id: c.id, checked: c.hit_count >= 2, dest: "confirmed"
+    index: idx + 1, id: c.id, checked: c.hit_count >= 2, dest: defaultDestFor(c)
   }}));
 
   function updateBatch() {{
@@ -5262,22 +5340,25 @@ th {{ font: 600 11px/1.2 var(--mono); color: var(--muted); background: var(--sur
     cands.forEach((c, idx) => {{
       const box = document.createElement("div");
       box.className = "cand";
+      const sigLbl = SIGNAL_CN[c.signal_type] || c.signal_type;
+      const rawTarget = String(c.target || (c.signal_type === "correction" ? "rule" : "inbox")).toLowerCase();
+      const targetLbl = TARGET_CN[rawTarget] || c.target || "记入经验备忘";
       box.innerHTML = `
         <div class="cand-top">
           <label><input type="checkbox" ${{choices[idx].checked ? "checked" : ""}} /> <strong>#${{idx + 1}} ${{esc(c.id)}}</strong> · ${{esc(c.category)}}</label>
-          <span><span class="tag">${{esc(c.signal_type)}}</span> <span class="tag">hit=${{esc(c.hit_count)}}</span></span>
+          <span><span class="tag">${{esc(sigLbl)}}</span> <span class="tag">拟去向：${{esc(targetLbl)}}</span> <span class="tag">hit=${{esc(c.hit_count)}}</span></span>
         </div>
-        <div>${{esc(c.scenario)}}</div>
-        <div class="meta">建议：${{esc(c.action)}}</div>
+        <div>起因：${{esc(c.scenario)}}</div>
+        <div class="meta">后续做法：${{esc(c.action)}}</div>
         <div>去向：<select>
-          <option value="confirmed">个人经验库（observations.jsonl）</option>
-          <option value="rules/personal.md">个人协作偏好（rules/personal.md）</option>
+          <option value="confirmed" ${{choices[idx].dest === "confirmed" ? "selected" : ""}}>个人经验库（observations.jsonl）</option>
+          <option value="rules/personal.md" ${{choices[idx].dest === "rules/personal.md" ? "selected" : ""}}>个人协作偏好（rules/personal.md）</option>
           <option value="skills/ask-agent-rsi/SKILL.md">Skill · ask-agent-rsi</option>
           <option value="skills/rsi-console/SKILL.md">Skill · rsi-console</option>
           <option value="skills/jira-issue-delivery/SKILL.md">Skill · jira-issue-delivery</option>
           <option value="skills/rsi-steward/SKILL.md">Skill · rsi-steward</option>
           <option value="skills/openui-workbench/SKILL.md">Skill · openui-workbench</option>
-          <option value="local_only">仅保留在暂存区（local_only）</option>
+          <option value="local_only" ${{choices[idx].dest === "local_only" ? "selected" : ""}}>仅保留在暂存区（local_only）</option>
           <option value="archived">归档（archived）</option>
         </select></div>`;
       box.querySelector("input").addEventListener("change", (e) => {{ choices[idx].checked = e.target.checked; updateBatch(); }});

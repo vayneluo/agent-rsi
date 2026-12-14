@@ -10,21 +10,23 @@ description: 负责 AgentRSI 双层经验账本的采样暂存、L1/L2/L3 分级
 ## 第一步：高信噪比采样与个人空间暂存（L1）
 
 1. **信号过滤**：仅在出现 4 类高信噪比信号时记录——`correction`（显式纠偏/立规矩）、`decision`（多方案拍板）、`blindspot`（审查/排障盲区）、`ritual`（重复 ≥2 次的交付仪式）。跳过一次性琐碎操作。
-2. **静默写入 `~/.agent-rsi/learning/staged.jsonl`**：执行期间不中断用户。使用 `rsi.py add`（默认只写 `~/.agent-rsi/`，不触碰引擎仓）：
+2. **静默写入 `~/.agent-rsi/learning/staged.jsonl`（落盘脱敏但保持直白可读）**：执行期间不中断用户。使用 `rsi.py add` 落盘时，`--scenario` 与 `--action` 须用平实直白的工程语言描述，严禁生造晦涩缩写或伪学术黑话（默认只写 `~/.agent-rsi/`，不触碰引擎仓）：
 
 ```sh
 python <engine>/scripts/rsi.py add --category "<类别>" --signal <correction|decision|blindspot|ritual> \
-  --scenario "<脱敏场景摘要>" --action "<可执行动作与适用范围>" \
-  --target <skill|rule|inbox|local> [--private-ref "<私有备注>"]
+  --scenario "<直白脱敏场景>" --action "<大白话可执行动作与适用范围>" \
+  --target <rule|skill|local|inbox> [--private-ref "<私有上下文备注>"]
 
 # 已有同类模式再次出现时直接累加 hit_count（observed -> recurring）
 python <engine>/scripts/rsi.py add --bump OBS-YYYYMMDD-NN
 ```
 
-3. **L1 尾声轻提示**：仅在最终回复末尾附 1~3 行编号纯文本尾注，禁止为日常 L1 触发 OpenUI：
+3. **L1 降噪门禁与大白话尾注（对内展示带具体上下文，禁裸露英文枚举）**：
+   - **静默暂存不打扰**：`target=inbox` 且 `hit_count == 1` 的单次技术细节观察，仅后台静默暂存，**不在回复末尾输出 L1 尾注**（待 `--bump` 至 `hit_count >= 2` 或用户调用 `/learn` 时集中复盘）。
+   - **高价值直白提示**：仅当 `target` 为 `rule / skill / local` 或 `hit_count >= 2` 时，在最终回复末尾附 1~3 行纯文本尾注（禁止触发 OpenUI；聊天展示须结合当轮具体上下文写清前因后果，并将 `target` 译为中文：`rule`→`写入个人全局规矩`、`skill`→`提炼为个人技能`、`local`→`写入当前项目约定`、`inbox`→`记入经验备忘`）：
 
 ```text
-💡 [RSI 候选] ① <一句话抽象经验>（建议去向：skill/rule/inbox/local）。回复「沉淀 1」入库，忽略则暂存个人空间。
+💡 [RSI 候选] ① 因<当轮具体踩坑或纠偏起因> → 后续<大白话可执行做法>（拟去向：写入个人全局规矩）。回复「沉淀 1」入库，忽略则暂存个人空间。
 ```
 
 ## 第二步：阈值批量复盘与四向分流（L2）

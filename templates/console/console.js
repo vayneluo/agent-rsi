@@ -21,6 +21,27 @@
   let confirmedSignal = 'all';
   let toastTimer = null;
 
+  const SIGNAL_LABELS = {
+    correction: '显式纠偏',
+    decision: '方案拍板',
+    blindspot: '排障/审查盲区',
+    ritual: '高频交付仪式',
+  };
+  const TARGET_LABELS = {
+    rule: '写入个人全局规矩',
+    skill: '提炼为个人技能',
+    local: '写入当前项目约定',
+    inbox: '记入经验备忘',
+  };
+
+  function defaultDestForCandidate(c) {
+    if (c.promoted_to) return c.promoted_to;
+    const t = String(c.target || '').toLowerCase();
+    if (t === 'rule') return 'rules/personal.md';
+    if (t === 'local') return 'local_only';
+    return 'confirmed';
+  }
+
   function esc(val) {
     return String(val ?? '')
       .replace(/&/g, '&amp;')
@@ -738,7 +759,11 @@
         } else if (stale) {
           cardCls = 'cand-card is-stale';
         }
-        const defDest = snapshotDecisions[c.id] || c.promoted_to || 'confirmed';
+        const defDest = snapshotDecisions[c.id] || defaultDestForCandidate(c);
+        const sigKey = String(c.signal_type || '');
+        const sigLbl = SIGNAL_LABELS[sigKey] || sigKey;
+        const targetKey = String(c.target || (sigKey === 'correction' ? 'rule' : 'inbox')).toLowerCase();
+        const targetLbl = TARGET_LABELS[targetKey] || c.target || '记入经验备忘';
         const priv = Array.isArray(c.private_refs) && c.private_refs.length
           ? `<div class="private-note">私有线索（仅本地可见，沉淀时自动剥离）：${esc(c.private_refs.join('；'))}</div>`
           : '';
@@ -749,13 +774,14 @@
           <div class="cand-head">
             <strong><code>${esc(c.id)}</code> · ${esc(c.category || '')}</strong>
             <div class="agent-meta-row">
-              <span class="pill">${esc(c.signal_type || '')}</span>
+              <span class="pill">${esc(sigLbl)}</span>
+              <span class="pill">拟去向：${esc(targetLbl)}</span>
               <span class="pill ${hits >= 2 ? 'is-accent' : ''}">hit=${hits}${hits >= 2 ? ' 高频重复' : ''}</span>
               ${stale ? '<span class="pill is-warn">&gt;30d 单次待清理</span>' : ''}
             </div>
           </div>
-          <div class="cand-scenario">${esc(c.scenario || '')}</div>
-          <div class="cand-action">建议动作：${esc(c.action || '')}</div>
+          <div class="cand-scenario">起因：${esc(c.scenario || '')}</div>
+          <div class="cand-action">后续做法：${esc(c.action || '')}</div>
           ${priv}${errBox}
           <div class="cand-controls">
             <select class="select-field" data-dest-for="${esc(c.id)}">${buildDestOptions(defDest)}</select>
