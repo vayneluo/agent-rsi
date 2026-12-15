@@ -1,7 +1,8 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [switch]$DryRun,
-    [string[]]$Agents = @("auto")
+    [string[]]$Agents = @("auto"),
+    [switch]$WithContextMode
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,11 +35,12 @@ foreach ($entry in $candidates) {
     }
 }
 if (-not $pyCmd) {
-    throw "未找到 Python 3（python / py -3 / python3），请先安装 Python 3.10+。"
+    throw "Python 3.10+ required (python / py -3 / python3)."
 }
 
 $bootArgs = @($rsiCli, "bootstrap", "--agents", $agentList)
 if ($DryRun) { $bootArgs += "--dry-run" }
+if ($WithContextMode) { $bootArgs += "--with-context-mode" }
 
 & $pyCmd @($pyPrefix + $bootArgs)
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

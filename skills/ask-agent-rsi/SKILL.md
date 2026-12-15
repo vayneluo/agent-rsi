@@ -26,6 +26,12 @@ python <engine>/scripts/rsi.py catalog --project <当前项目根目录>
 | **Tier 2（次高优）** | 个人进化空间 `~/.agent-rsi/` | 跨项目复用的个人偏好（`rules/personal.md`）与专属技能（`skills/`），同名技能自动覆盖官方底座。 |
 | **Tier 3（通用兜底）** | 官方只读引擎底座 `<engine>` | 随 `update` 升级的通用方法论技能、规则基线与离线交互拍板沙盘模板。 |
 
+### 可选上下文引擎
+
+- 用 `catalog` 的 `contextMode` 查看本机 CLI 和用户级配置。以当前会话实际暴露的工具为准，不凭配置断言在线。用户要求诊断时运行 `python <engine>/scripts/rsi.py integration status --check --agents codex`（Claude Code 用 `claude`），仅插件安装可用 `/ctx-doctor`，统计用 `/ctx-stats`。
+- 用户明确选择接入时，用 `integration install context-mode --agents codex --dry-run` 预览，再去掉预览参数安装。只对选定客户端执行。日常盘点、同步和升级不代装。
+- 大量命令输出用 `ctx_execute` 或 `ctx_batch` 汇总；允许本地留存且需反复查询的资料用 `ctx_index`，通过 `ctx_search` 查找片段。先核对来源和工作树，必要时回看原文。无结果时用原生搜索复核。
+
 ## 第二步：按用户诉求分流导航与多技能协同编排
 
 ### 1. 用法答疑与上手导航
@@ -52,6 +58,7 @@ python <engine>/scripts/rsi.py catalog --project <当前项目根目录>
 ### 3. 升级、同步与健康自愈
 
 - **一键原子升级（引擎与本目录同步进化）**：用户说「更新 AgentRSI」或运行 `python <engine>/scripts/rsi.py update`（自动拉取新版引擎、刷新 `~/.agent-rsi/catalog.md`、同步全部已接入客户端、安全清理失效软链并跑端到端自检）。
+- **升级可选接入**：仅当升级输出包含 Context Mode 安装提示或 JSON 的 `contextModeOffer` 非空时，告知用户目标客户端、Hook 信任和本机会话记录，询问是否安装。只有用户明确选择才调用上述安装流程；未选或拒绝时到此结束，核心升级结果独立报告。
 - **修改个人规则或新增个人技能后全端同步**：`python <engine>/scripts/rsi.py sync --agents auto`。
 - **排查挂载冲突或环境异常**：运行 `python <engine>/scripts/rsi.py selftest`，并按 `<engine>/INSTALL.md` 自愈步骤修复。
 

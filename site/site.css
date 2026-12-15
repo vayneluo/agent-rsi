@@ -705,6 +705,16 @@ html[data-theme='dark'] .agent-btn[aria-pressed='true'] {
   white-space: nowrap;
 }
 
+.context-option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 13px;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
 .agents-foot {
   display: flex;
   align-items: center;

@@ -16,7 +16,7 @@
 
 ## 目录隔离机制（不污染任何代码仓库）
 
-AgentRSI v2.1 将「随官方升级的只读引擎」与「仅属于你的个人数据」彻底物理分离：
+AgentRSI v2.2 将「随官方升级的只读引擎」与「仅属于你的个人数据」彻底物理分离：
 
 | 目录 | 读写属性 | 存放内容 | 升级与隐私边界 |
 | --- | --- | --- | --- |
@@ -52,6 +52,21 @@ python ~/.agent-rsi/engine/scripts/rsi.py status
 # 日后一键无损升级只读引擎、清理已下线技能软链、全局同步全部客户端并跑 6/6 自检
 python ~/.agent-rsi/engine/scripts/rsi.py update
 ```
+
+## v2.2 可选接入 Context Mode
+
+[Context Mode Engine](https://contextmode.ai/docs/engine/how-it-works) 在本机管理工作记忆，负责大输出检索和会话恢复。AgentRSI 负责提炼经验、人工确认和跨端同步。默认安装保持零第三方依赖，不连接 Gateway。
+
+**从 v2.1 升级只需照常执行 `update`。** 首次升到 v2.2 后，如检测到尚未接入的支持客户端，会给出一条安装命令。确认后执行即可，无需重装 AgentRSI。忽略提示不会安装，后续更新也不会反复询问。
+
+```sh
+# 已安装 AgentRSI 时，先预览，再为指定客户端启用官方 MCP 和 Hooks
+python ~/.agent-rsi/engine/scripts/rsi.py integration install context-mode --agents codex --dry-run
+python ~/.agent-rsi/engine/scripts/rsi.py integration install context-mode --agents codex
+python ~/.agent-rsi/engine/scripts/rsi.py integration status --check --agents codex
+```
+
+首次安装可以给 `bootstrap` 加 `--with-context-mode`。启用会按需全局安装官方 CLI，配置选定客户端并信任插件 Hooks。本地会话记录可能包含提示词、命令和工具输出。支持范围、诊断和回退见 [安装手册](INSTALL.md#context-mode)。
 
 ## 内置技能与核心能力
 

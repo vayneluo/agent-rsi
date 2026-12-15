@@ -1,6 +1,6 @@
 # AgentRSI 双层经验账本 Schema 与状态机
 
-AgentRSI v2.1 采用只读引擎仓与个人进化空间物理隔离的三文件布局，三者共享同一 JSONL 行结构（每行一条无缩进 UTF-8 JSON 对象）：
+AgentRSI v2.2 采用只读引擎仓与个人进化空间物理隔离的三文件布局，三者共享同一 JSONL 行结构（每行一条无缩进 UTF-8 JSON 对象）：
 
 - `~/.agent-rsi/learning/staged.jsonl`：个人 L1 暂存候选（`visibility: "local"`，支持 `target` 与 `private_refs`，日常 `rsi.py add` 默认落点）。
 - `~/.agent-rsi/learning/observations.jsonl`：个人已确认经验账本（`visibility: "public"`，`rsi.py promote` 时强制脱敏并剥离 `private_refs`）。

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AgentRSI 2.1 cross-platform CLI.
+"""AgentRSI 2.2 cross-platform CLI.
 
 Stdlib-only Python 3.10+ tooling with physical isolation between the read-only
 engine repo and the user's personal evolution space (~/.agent-rsi/), covering
@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -57,7 +58,7 @@ TARGET_LABELS: dict[str, str] = {
     "inbox": "记入经验备忘",
 }
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 RSI_HOME_ENV = "AGENT_RSI_HOME"
 CANONICAL_AGENTS: tuple[str, ...] = ("agy", "codex", "claude", "cursor")
 VALID_SIGNALS: tuple[str, ...] = ("correction", "decision", "blindspot", "ritual")
@@ -1058,6 +1059,7 @@ def ensure_rsi_home(
     agents: list[str] | None = None,
     dry_run: bool = False,
     home_dir: Path | None = None,
+    defer_version: bool = False,
 ) -> list[str]:
     """Initialize ~/.agent-rsi directory structure without overwriting existing user files."""
     actions: list[str] = []
@@ -1108,7 +1110,8 @@ def ensure_rsi_home(
                 cfg = loaded
         except ValueError:
             cfg = {}
-    cfg["version"] = VERSION
+    if not defer_version:
+        cfg["version"] = VERSION
     cfg["engineRoot"] = str(engine_root.resolve())
     existing_agents = [
         str(a).strip().lower()
@@ -2024,6 +2027,7 @@ def build_status_report(
         "localFunnel": personal_funnel_summary,
         "rules": engine_rules,
         "skills": engine_skills,
+        "contextMode": context_mode_status(home_dir),
         "agents": diagnose_agents(engine_root, home_dir, effective_rsi_home),
     }
 
@@ -2044,6 +2048,7 @@ def cmd_status(
     pub = eng["publicLedger"]
 
     print(f"=== AgentRSI v{VERSION} Status ===")
+    print(context_mode_summary(report["contextMode"]))
     print(f"Engine Repo (RO) : {report['engineRoot']}")
     print(
         f"Personal RSI (RW): {report['rsiHome']} "
@@ -2355,6 +2360,7 @@ def build_catalog_report(
             "cliCommands": cli_commands,
         },
         "effectiveSkills": effective_skills,
+        "contextMode": context_mode_status(home_dir),
         "agents": diagnose_agents(engine_resolved, home_dir, rsi_resolved),
     }
 
@@ -2383,6 +2389,7 @@ def build_personal_catalog_markdown(report: dict[str, Any]) -> str:
         f"- **只读引擎目录**：`{engine['engineRoot']}`",
         f"- **个人进化空间**：`{personal['rsiHome']}`",
         f"- **已就绪客户端**：`{agents_summary}`",
+        "- " + context_mode_summary(report["contextMode"]),
         f"- **个人经验漏斗**：待确认 `{funnel['pending']}` 条（重复观察 `{funnel['recurring']}` 条），已确认个人台账 `{personal['confirmedTotal']}` 条",
         "",
         "## 生效技能清单（Personal 优先于 Engine）",
@@ -2537,6 +2544,7 @@ def cmd_catalog(
         ov = f" (overrides: {', '.join(sk['overrides'])})" if sk["overrides"] else ""
         print(f"  - [{sk['scope']:<8}] {sk['id']} ({sk['lines']} lines) -> {sk['path']}{ov}")
 
+    print(context_mode_summary(report["contextMode"]))
     print("\nConnected Agents:")
     for agent_name, info in report["agents"].items():
         print(f"  - {agent_name:<7}: {info['state']}")
@@ -3257,6 +3265,158 @@ def cmd_sync(
 # ---------------------------------------------------------------------------
 
 
+# Context Mode owns its config, hook trust, index and diagnostics.
+CM_AGENTS = {"codex": "codex", "claude": "claude-code"}
+CM_PACKAGE = "context-mode@2.2.20"
+
+
+def _cm_executable(name: str) -> str | None:
+    # Python <3.12 on Windows prepends cwd for bare names and skips PATHEXT
+    # for absolute paths. npm's extensionless shim is a POSIX shell script.
+    suffixes = (".exe", ".cmd", ".bat", ".com") if os.name == "nt" else ("",)
+    cwd = Path.cwd()
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if directory.is_absolute() and directory != cwd:
+            for suffix in suffixes:
+                candidate = directory / (name + suffix)
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate)
+    return None
+
+
+def _cm_config(home: Path, agent: str) -> Path:
+    env, filename = ("CODEX_HOME", "config.toml") if agent == "codex" else ("CLAUDE_CONFIG_DIR", "settings.json")
+    directory = home / f".{agent}"
+    if home == Path.home().resolve() and os.environ.get(env):
+        directory = Path(os.environ[env])
+    return directory / filename
+
+
+def _cm_targets(spec: str, home: Path) -> list[str]:
+    # Shared skills, old mount records and RSI-created instruction files do not
+    # establish that a client is installed. Decide before bootstrap writes files.
+    tokens = {s.strip().lower() for s in spec.split(",")}
+    return [
+        a for a in CM_AGENTS
+        if a in tokens or "all" in tokens or ("auto" in tokens and (
+            _cm_config(home, a).is_file() or (home == Path.home().resolve() and _cm_executable(a))
+        ))
+    ]
+
+
+def context_mode_status(home: Path) -> dict[str, Any]:
+    """Passive hints only. Never run a client or read its session store here."""
+    configured = []
+    try:
+        toml = read_text(_cm_config(home, "codex"))
+        if re.search(r"""(?m)^\s*\[(?:mcp_servers\.["']?context-mode["']?|plugins\.["']context-mode@context-mode["'])\]""", toml):
+            configured.append("codex")
+    except (OSError, UnicodeError):
+        pass
+    try:
+        settings = json.loads(read_text(_cm_config(home, "claude")))
+        if settings.get("enabledPlugins", {}).get("context-mode@context-mode") is True:
+            configured.append("claude")
+    except (OSError, ValueError, AttributeError):
+        pass
+    cli = _cm_executable("context-mode")
+    version = None
+    if cli:
+        # npm uses a .cmd shim on Windows and a symlink on POSIX.
+        package = (Path(cli).parent / "node_modules/context-mode" if os.name == "nt"
+                   else Path(cli).resolve().parent)
+        try:
+            meta = json.loads(read_text(package / "package.json"))
+            if meta.get("name") == "context-mode" and re.fullmatch(r"\d+\.\d+\.\d+", str(meta.get("version"))):
+                version = meta["version"]
+        except (OSError, ValueError, AttributeError):
+            pass
+    return {"cli": bool(cli), "version": version, "configured": configured}
+
+
+def context_mode_summary(info: dict[str, Any]) -> str:
+    cli = info["version"] or ("已发现" if info["cli"] else "未发现")
+    return f"Context Mode CLI {cli} · 检测到配置 {', '.join(info['configured']) or '无'}"
+
+
+def run_context_mode(action: str, home: Path, agents: list[str], *,
+                     dry_run: bool = False, as_json: bool = False) -> int:
+    targets = [CM_AGENTS[a] for a in agents if a in CM_AGENTS]
+    if not targets:
+        print("Context Mode 仅适配 Codex / Claude Code，未选择支持的客户端。", file=sys.stderr)
+        return 2
+    ids = ",".join(targets)
+    cli = _cm_executable("context-mode")
+    setup = ["setup", "--agents", ids, "--yes"]
+    if dry_run:
+        if not cli:
+            print(f"[dry-run] npm install -g {CM_PACKAGE}")
+        print("[dry-run] context-mode", *setup)
+        return 0
+    if home != Path.home().resolve():
+        print("外部安装和诊断不支持重定向 --home，请在目标用户环境中运行。", file=sys.stderr)
+        return 2
+    try:
+        if action == "install":
+            if not cli:
+                npm = _cm_executable("npm")
+                if not npm:
+                    print("请先安装 Node.js >= 24.15 和 npm。", file=sys.stderr)
+                    return 1
+                result = subprocess.run([npm, "install", "-g", CM_PACKAGE], cwd=home, timeout=180)
+                if result.returncode:
+                    return result.returncode
+                cli = _cm_executable("context-mode")
+            if cli:
+                return subprocess.run([cli, *setup], cwd=home, timeout=300).returncode
+        if not cli:
+            print("PATH 中未找到 context-mode CLI。插件用户可在客户端运行 /ctx-doctor。", file=sys.stderr)
+            return 1
+        result = subprocess.run(
+            [cli, "doctor", "--agents", ids, "--json", "--no-input"],
+            cwd=home, capture_output=True, text=True, encoding="utf-8", timeout=90,
+        )
+        # Raw reports include config diffs and local paths. Only expose check outcomes.
+        report = context_mode_status(home)
+        diagnostics = {}
+        for row in json.loads(result.stdout)["agents"]:
+            if row["id"] not in targets:
+                continue
+            checks = {"status": "PASS" if row["status"] == "PASS" else "FAIL"}
+            for check in row["checks"]:
+                if check["name"] in ("mcp", "hook", "hook-registered", "hook-enabled", "hook-runs", "hook-seen"):
+                    checks[check["name"]] = (
+                        "FAIL" if not check["ok"] else "WARN" if check.get("warn") else "PASS"
+                    )
+            diagnostics[row["id"]] = checks
+        report["diagnostics"] = diagnostics
+        if as_json:
+            print(json.dumps(report, ensure_ascii=False))
+        else:
+            for name in targets:
+                print(name, diagnostics.get(name, "未返回诊断结果"))
+        return int(bool(result.returncode) or any(
+            diagnostics.get(name, {}).get("status") != "PASS" for name in targets
+        ))
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError, AttributeError) as exc:
+        print(f"Context Mode {action} 失败 ({type(exc).__name__})，请检查官方 CLI 和 Node 版本。", file=sys.stderr)
+        return 1
+
+
+def cmd_integration(args: argparse.Namespace, home: Path, rsi_home: Path) -> int:
+    if args.action == "status" and not args.check:
+        info = context_mode_status(home)
+        print(json.dumps(info) if args.json else context_mode_summary(info))
+        return 0
+    _, agents, note = _parse_agent_targets(args.agents, home, rsi_home=rsi_home)
+    if not agents:
+        print(note, file=sys.stderr)
+        return 2
+    return run_context_mode(args.action, home, _cm_targets(args.agents, home), dry_run=getattr(args, "dry_run", False),
+                            as_json=getattr(args, "json", False))
+
+
 def cmd_bootstrap(
     args: argparse.Namespace, engine_root: Path, rsi_home: Path
 ) -> int:
@@ -3273,6 +3433,7 @@ def cmd_bootstrap(
         print(f"Error: {note_or_err}", file=sys.stderr)
         return 2
 
+    cm_agents = _cm_targets(args.agents, home_dir) if args.with_context_mode else []
     init_actions = ensure_rsi_home(
         engine_root,
         rsi_home,
@@ -3283,9 +3444,6 @@ def cmd_bootstrap(
     sync_res = run_sync(
         engine_root, home_dir, sync_agents, dry_run=args.dry_run, rsi_home=rsi_home
     )
-    if not args.dry_run:
-        refresh_personal_catalog(engine_root, home_dir, rsi_home)
-
     print(f"=== AgentRSI Bootstrap {'(DRY-RUN) ' if args.dry_run else ''}===")
     print(f"Engine Repo (RO) : {engine_root.resolve()}")
     print(f"Personal RSI (RW): {rsi_home.resolve()}")
@@ -3300,7 +3458,15 @@ def cmd_bootstrap(
         print(f"  * {act}")
     for warn in sync_res["warnings"]:
         print(f"  [WARN] {warn}")
-    return 0
+    code = 0
+    if args.with_context_mode:
+        print("\n3. Context Mode", flush=True)
+        code = run_context_mode("install", home_dir, cm_agents, dry_run=args.dry_run)
+        if code:
+            print("Context Mode 未完成，AgentRSI 核心仍可独立使用。", file=sys.stderr)
+    if not args.dry_run:
+        refresh_personal_catalog(engine_root, home_dir, rsi_home)
+    return code
 
 
 def run_selftest(
@@ -3835,6 +4001,33 @@ def _run_git(engine_root: Path, git_args: list[str]) -> tuple[int, str, str]:
         return 127, "", str(exc)
 
 
+def _context_mode_upgrade_offer(
+    engine: Path, home: Path, rsi_home: Path, spec: str
+) -> dict[str, Any] | None:
+    # Read before ensure_rsi_home updates the version, including after a 2.1 re-exec.
+    try:
+        cfg = json.loads(read_text(rsi_home / "config.json"))
+        version = tuple(int(v) for v in cfg["version"].split(".")[:2])
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return None
+    if len(version) != 2 or version >= (2, 2):
+        return None
+    configured = context_mode_status(home)["configured"]
+    targets = [a for a in _cm_targets(spec, home) if a not in configured]
+    if not targets:
+        return None
+    argv = ["python" if os.name == "nt" else sys.executable, str(engine / "scripts/rsi.py"), "integration", "install",
+            "context-mode", "--agents", ",".join(targets)]
+    notice = "可选安装 Context Mode。会按需全局安装官方 CLI、信任客户端 Hooks，并在本机记录会话。未选择则不安装。"
+    if home != Path.home().resolve():
+        notice += "当前为 --home 预览，请仅在目标用户环境执行安装命令。"
+    return {
+        "agents": targets,
+        "command": subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv),
+        "notice": notice,
+    }
+
+
 def cmd_update(
     args: argparse.Namespace, engine_root: Path, rsi_home: Path
 ) -> int:
@@ -4071,12 +4264,14 @@ def cmd_update(
         git_info["skipped"] = True
         git_info["note"] = "skip git pull: engine directory is not a git checkout"
 
+    offer = _context_mode_upgrade_offer(engine_root, home_dir, rsi_home, args.agents)
     init_actions = ensure_rsi_home(
         engine_root,
         rsi_home,
         agents=resolved_agents,
         dry_run=args.dry_run,
         home_dir=home_dir,
+        defer_version=bool(offer),
     )
     sync_res = run_sync(
         engine_root, home_dir, sync_agents, dry_run=args.dry_run, rsi_home=rsi_home
@@ -4087,9 +4282,17 @@ def cmd_update(
         None if args.dry_run else run_selftest(engine_root, home_dir, rsi_home)
     )
     ok = True if args.dry_run else bool(selftest_report["ok"])
+    if offer and ok and not args.dry_run:
+        # A failed sync or selftest must not consume the first-upgrade offer.
+        config_path = rsi_home / "config.json"
+        config = json.loads(read_text(config_path))
+        config["version"] = VERSION
+        write_text(config_path, json.dumps(config, ensure_ascii=False, indent=2) + "\n")
 
     report: dict[str, Any] = {
         "ok": ok,
+        "version": VERSION,
+        "contextModeOffer": offer if ok else None,
         "dryRun": bool(args.dry_run),
         "engineRoot": str(engine_root.resolve()),
         "rsiHome": str(rsi_home.resolve()),
@@ -4107,6 +4310,7 @@ def cmd_update(
         return 0 if ok else 1
 
     print(f"=== AgentRSI Update {'(DRY-RUN) ' if args.dry_run else ''}===")
+    print(f"Engine Version   : v{VERSION}")
     print(f"Engine Repo (RO) : {report['engineRoot']}")
     print(f"Personal RSI (RW): {report['rsiHome']}")
     print(f"Target Agents    : {', '.join(resolved_agents)}")
@@ -4141,6 +4345,21 @@ def cmd_update(
             print(
                 f"UPDATE FAIL ({selftest_report['passed']}/{selftest_report['total']})"
             )
+    if ok and offer:
+        print(f"\n{offer['notice']}\n{offer['command']}")
+        # Older launchers capture the child's output. Never wait for an invisible prompt.
+        if (not args.dry_run and home_dir == Path.home().resolve()
+                and sys.stdin and sys.stdin.isatty() and sys.stdout.isatty()):
+            try:
+                answer = input("现在安装到 " + ", ".join(offer["agents"]) + "？[y/N] ")
+            except (EOFError, KeyboardInterrupt):
+                return 0
+            if answer.strip().lower() in {"y", "yes", "是", "安装"}:
+                code = run_context_mode("install", home_dir, offer["agents"])
+                refresh_personal_catalog(engine_root, home_dir, rsi_home)
+                if code:
+                    print("核心升级成功，Context Mode 未完成，可用上面的命令重试。", file=sys.stderr)
+                return code
     return 0 if ok else 1
 
 
@@ -6524,7 +6743,7 @@ def cmd_init_fork(args: argparse.Namespace, repo_root: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rsi.py",
-        description="AgentRSI 2.1 — isolated personal RSI space (~/.agent-rsi), bootstrap, selftest, OpenUI sandbox & multi-agent sync CLI.",
+        description="AgentRSI 2.2 — isolated personal RSI space (~/.agent-rsi), bootstrap, selftest, OpenUI sandbox & multi-agent sync CLI.",
     )
     parser.add_argument(
         "--root",
@@ -6551,6 +6770,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_boot.add_argument(
         "--dry-run", action="store_true", help="Preview changes without modifying filesystem."
     )
+
+    p_boot.add_argument("--with-context-mode", action="store_true",
+                        help="Install the optional local Context Mode Engine and trust its client hooks.")
+
+    integration = sub.add_parser("integration", help="Install Context Mode or inspect local configuration.")
+    actions = integration.add_subparsers(dest="action", required=True)
+    install = actions.add_parser("install", help="Install official CLI if absent and apply setup --yes.")
+    install.add_argument("name", choices=["context-mode"])
+    install.add_argument("--dry-run", action="store_true")
+    status = actions.add_parser("status", help="Show CLI and configuration hints without starting tools.")
+    status.add_argument("--json", action="store_true")
+    status.add_argument("--check", action="store_true", help="Run official doctor without interactive fixes.")
+    for command in (install, status):
+        command.add_argument("--home", help="Override home for passive status or preview only.")
+        command.add_argument("--agents", default="auto", help="Targets for setup or doctor: auto, codex, claude.")
 
     p_self = sub.add_parser(
         "selftest",
@@ -6707,6 +6941,8 @@ def main(argv: list[str] | None = None) -> int:
     home_dir = resolve_home_dir(args)
     rsi_home = resolve_rsi_home(args, home_dir=home_dir)
 
+    if args.command == "integration":
+        return cmd_integration(args, home_dir, rsi_home)
     if args.command == "bootstrap":
         return cmd_bootstrap(args, engine_root, rsi_home)
     if args.command == "selftest":

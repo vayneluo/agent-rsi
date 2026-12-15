@@ -109,6 +109,10 @@
     });
   }
 
+  function contextFlag() {
+    return document.getElementById('withContextMode')?.checked ? ' --with-context-mode' : '';
+  }
+
   function buildAgentPrompt(client) {
     const hasSpecificTarget = Boolean(client.targetArg && client.targetArg !== 'auto');
     const agentsArg = hasSpecificTarget ? 'auto,' + client.targetArg : 'auto';
@@ -122,7 +126,8 @@
     return [
       '请帮我在 ' + client.name + ' 中全自动安装并自检 AgentRSI' + targetHint + '：',
       '1. 将只读引擎仓库 ' + REPO_URL + ' 克隆到 ~/.agent-rsi/engine（若已存在则执行 git -C ~/.agent-rsi/engine pull --ff-only）。',
-      '2. 阅读 ~/.agent-rsi/engine/INSTALL.md，执行 `python ~/.agent-rsi/engine/scripts/rsi.py bootstrap --agents ' + agentsArg + '` ' + step2Detail,
+      '2. 阅读 ~/.agent-rsi/engine/INSTALL.md，执行 `python ~/.agent-rsi/engine/scripts/rsi.py bootstrap --agents ' + agentsArg + contextFlag() + '` ' + step2Detail +
+        (contextFlag() ? '按需全局安装官方 Context Mode CLI 并启用对应 Hooks，单独报告诊断结果。' : ''),
       '3. 运行 `python ~/.agent-rsi/engine/scripts/rsi.py selftest` 完成全部端到端冒烟自检；如遇旧链接冲突或环境问题请自行修复并重跑，直到显示 `SELFTEST PASS` 且只读引擎仓 `git status` 保持干净。',
       '4. 验收通过后，按 INSTALL.md 中的模板向我输出简洁清爽的《安装验收报告》和首次使用指引（并提示我日后升级只需说「帮我更新 AgentRSI」或运行 `python ~/.agent-rsi/engine/scripts/rsi.py update`）。',
     ].join('\n');
@@ -146,7 +151,8 @@
       'git clone ' + REPO_URL + ' ~/.agent-rsi/engine',
       '',
       '# 2. 初始化独立个人空间 ~/.agent-rsi，挂载当前客户端并自动连通本机其他已安装 Agent（可先加 --dry-run 预览）',
-      'python ~/.agent-rsi/engine/scripts/rsi.py bootstrap --agents ' + agentsArg,
+      'python ~/.agent-rsi/engine/scripts/rsi.py bootstrap --agents ' + agentsArg + contextFlag(),
+      ...(contextFlag() ? ['python ~/.agent-rsi/engine/scripts/rsi.py integration status --check'] : []),
       '',
       '# 3. 运行端到端冒烟自检（确认自检全部通过且引擎目录保持干净）',
       'python ~/.agent-rsi/engine/scripts/rsi.py selftest',
@@ -260,9 +266,10 @@
         modalTab === 'cli' ? buildManualCli(selectedClient) : buildAgentPrompt(selectedClient);
     }
     if (footHint) {
-      footHint.textContent =
-        modalTab === 'cli'
-          ? '可在任意本地终端依次执行，全程只读写 ~/.agent-rsi，不改动你的业务仓库。'
+      footHint.textContent = contextFlag()
+        ? '需 Node.js ≥ 24.15。将按需全局安装官方 CLI，配置客户端并信任 Hooks。会话记录保存在本机。'
+        : modalTab === 'cli'
+          ? '在本地终端依次执行，初始化个人空间并挂载客户端。'
           : '直接复制发送给 ' + selectedClient.name + '，它会自动完成拉取、隔离配置与完整环境自检。';
     }
     document.querySelectorAll('[data-modal-tab]').forEach((tab) => {
@@ -519,6 +526,7 @@
     }
 
     renderAgentGrid();
+    document.getElementById('withContextMode')?.addEventListener('change', refreshModalContent);
 
     // Primary copy prompt button
     const primaryBtn = document.getElementById('primaryBtn');

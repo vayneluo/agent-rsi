@@ -209,6 +209,8 @@
     const agents = state.agents || {};
     const catalog = state.catalog || {};
     const statusRep = state.status || {};
+    const cm = statusRep.contextMode || {};
+    const cmHosts = (cm.configured || []).map(k => k === 'claude' ? 'Claude Code' : 'Codex');
     const ps = statusRep.personalSpace || {};
     const pf = ps.stagedFunnel || {};
     const pc = ps.confirmedLedger || {};
@@ -358,6 +360,19 @@
       <div class="panel-card">
         <div class="panel-head">
           <div>
+            <h2>Context Mode</h2>
+            <p class="panel-sub">CLI ${esc(cm.version || (cm.cli ? '已发现' : '未发现'))} · ${cmHosts.length ? '检测到配置 ' + cmHosts.join('、') : '未发现用户级配置'}</p>
+          </div>
+          <div class="action-row">
+            <button class="btn" type="button" id="cmDoctor">诊断命令</button>
+            <button class="btn" type="button" id="cmStats">统计口令</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-head">
+          <div>
             <h2>当前项目三层技能与规范叠加表（项目 &gt; 个人 &gt; 官方）</h2>
             ${projBanner}
           </div>
@@ -370,6 +385,17 @@
         </div>
       </div>`;
 
+    document.getElementById('cmDoctor').addEventListener('click', () => {
+      const targets = cmHosts.length ? ' --agents ' + cm.configured.join(',') : '';
+      if (cm.cli) {
+        showCliHint('在终端检查 MCP 和 Hooks', `python "${state.engineRoot}/scripts/rsi.py" integration status --check${targets}`);
+      } else {
+        showCliHint('在启用插件的客户端中运行', '/ctx-doctor');
+      }
+    });
+    document.getElementById('cmStats').addEventListener('click', () => {
+      showCliHint('在启用插件的客户端中查看上下文节省量', '/ctx-stats');
+    });
     const syncBtn = document.getElementById('actSyncBtn');
     const selfBtn = document.getElementById('actSelftestBtn');
     if (syncBtn) {

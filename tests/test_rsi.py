@@ -1,4 +1,4 @@
-"""Unit tests for scripts/rsi.py (AgentRSI 2.1 CLI & Site Integrity)."""
+"""Unit tests for scripts/rsi.py (AgentRSI 2.2 CLI & Site Integrity)."""
 
 from __future__ import annotations
 
@@ -119,6 +119,138 @@ def snapshot_tree(root: Path) -> dict[str, str]:
             rel = fpath.relative_to(root).as_posix()
             snap[rel] = hashlib.sha256(fpath.read_bytes()).hexdigest()
     return snap
+
+
+class TestContextMode(unittest.TestCase):
+    def test_terminal_upgrade_requires_explicit_consent(self):
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        with tempfile.TemporaryDirectory() as td, mock.patch("rsi.run_context_mode", return_value=0) as install:
+            home = Path(td) / "home"
+            root = clone_repo_subset(Path(td) / "engine", include_scripts=True)
+            args = ["--root", str(root), "--rsi-home", str(home / ".agent-rsi"),
+                    "update", "--skip-pull", "--agents", "codex", "--home", str(home)]
+            for choice in ("", "n", "y"):
+                rsi.write_text(home / ".agent-rsi/config.json", '{"version":"2.1.0"}')
+                with mock.patch.object(Path, "home", return_value=home), \
+                        mock.patch.dict(os.environ, {"CODEX_HOME": str(home / ".codex")}), \
+                        mock.patch("sys.stdin", Terminal(choice + "\n")), \
+                        contextlib.redirect_stdout(Terminal()) as out:
+                    self.assertEqual(rsi.main(args), 0)
+                    self.assertIn("[y/N]", out.getvalue())
+                if choice != "y":
+                    install.assert_not_called()
+            install.assert_called_once_with("install", home, ["codex"])
+
+    def test_upgrade_offer_once_and_only_for_unconfigured_targets(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch("rsi.run_context_mode") as install:
+            home = Path(td) / "home"
+            root = clone_repo_subset(Path(td) / "engine", include_scripts=True)
+            base = ["--root", str(root), "--rsi-home", str(home / ".agent-rsi")]
+            opts = ["--home", str(home), "--agents", "codex,claude"]
+            self.assertEqual(run_cli([*base, "bootstrap", *opts])[0], 0)
+            cfg = home / ".agent-rsi/config.json"
+            rsi.write_text(cfg, json.dumps({**json.loads(rsi.read_text(cfg)), "version": "2.1.0"}))
+            rsi.write_text(home / ".codex/config.toml", "[mcp_servers.context-mode]\n")
+            update = [*base, "update", "--skip-pull", "--json", *opts]
+            self.assertEqual(run_cli([*update, "--dry-run"])[0], 0)
+            self.assertEqual(json.loads(rsi.read_text(cfg))["version"], "2.1.0")
+            with mock.patch("rsi.run_selftest", return_value={"ok": False}):
+                failed, failed_out, _ = run_cli(update)
+                self.assertEqual(failed, 1)
+                self.assertIsNone(json.loads(failed_out)["contextModeOffer"])
+            self.assertEqual(json.loads(rsi.read_text(cfg))["version"], "2.1.0")
+            code, out, err = run_cli(update)
+            self.assertEqual(code, 0, err)
+            offer = json.loads(out)["contextModeOffer"]
+            self.assertEqual(offer["agents"], ["claude"])
+            self.assertIn("integration install context-mode --agents claude", offer["command"])
+            self.assertIsNone(json.loads(run_cli(update)[1])["contextModeOffer"])
+            install.assert_not_called()
+
+    def test_discovery_is_passive_and_private(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch("rsi.subprocess.run") as run:
+            home = Path(td)
+            args = ["integration", "status", "--home", td, "--json"]
+            self.assertEqual(json.loads(run_cli(args)[1])["configured"], [])
+            rsi.write_text(home / ".codex/config.toml", "[mcp_servers.context-mode]\n# secret-marker")
+            rsi.write_text(home / ".claude/settings.json", '{"enabledPlugins":{"context-mode@context-mode":true}}')
+            code, out, _ = run_cli(args)
+            self.assertEqual(code, 0)
+            self.assertNotIn("secret-marker", out)
+            self.assertEqual(json.loads(out)["configured"], ["codex", "claude"])
+            rsi.write_text(home / ".claude/settings.json", "{")
+            self.assertEqual(json.loads(run_cli(args)[1])["configured"], ["codex"])
+            run.assert_not_called()
+
+    def test_opt_in_and_target_filter(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch("rsi.subprocess.run") as run:
+            args = ["bootstrap", "--dry-run", "--home", td, "--agents", "agy,codex,claude"]
+            self.assertNotIn("setup --agents", run_cli(args)[1])
+            code, out, _ = run_cli(args + ["--with-context-mode"])
+            self.assertEqual(code, 0)
+            self.assertIn("setup --agents codex,claude-code", out)
+            self.assertFalse(list(Path(td).iterdir()))
+            self.assertNotEqual(run_cli(["integration", "install", "context-mode", "--agents", "cursor"])[0], 0)
+            run.assert_not_called()
+
+    def test_auto_does_not_trust_shared_skills_or_stale_mounts(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            (home / ".agents").mkdir()
+            rsi.write_text(home / ".agent-rsi/config.json", '{"agents":["codex"]}')
+            rsi.write_text(home / ".codex/AGENTS.md", "shared")
+            rsi.write_text(home / ".claude/settings.json", "{}")
+            for args in (["bootstrap", "--with-context-mode"], ["integration", "install", "context-mode"]):
+                code, out, _ = run_cli([*args, "--home", td, "--dry-run"])
+                self.assertEqual(code, 0)
+                self.assertIn("setup --agents claude-code --yes", out)
+            self.assertEqual(rsi._cm_targets("auto,codex", home), ["codex", "claude"])
+
+    def test_command_resolution_excludes_working_tree_and_relative_path(self):
+        with mock.patch("os.get_exec_path", return_value=[".", str(Path.cwd()), "tools"]), \
+                mock.patch("pathlib.Path.is_file") as is_file:
+            self.assertIsNone(rsi._cm_executable("context-mode"))
+            is_file.assert_not_called()
+        with tempfile.TemporaryDirectory() as td, mock.patch("os.get_exec_path", return_value=[td]):
+            for name in ("npm", "npm.cmd"):
+                path = Path(td) / name
+                path.touch()
+                path.chmod(0o755)
+            expected = "npm.cmd" if os.name == "nt" else "npm"
+            self.assertEqual(rsi._cm_executable("npm"), str(Path(td) / expected))
+
+    def test_install_missing_cli_and_no_implicit_upgrades(self):
+        with mock.patch("rsi._cm_executable", side_effect=[None, "npm", "cm", "cm"]), \
+                mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            for _ in range(2):
+                self.assertEqual(run_cli(["integration", "install", "context-mode", "--agents", "codex"])[0], 0)
+            self.assertEqual([c.args[0] for c in run.call_args_list], [
+                ["npm", "install", "-g", rsi.CM_PACKAGE],
+                ["cm", "setup", "--agents", "codex", "--yes"],
+                ["cm", "setup", "--agents", "codex", "--yes"],
+            ])
+
+    def test_setup_failure_and_doctor(self):
+        with mock.patch("rsi._cm_executable", return_value="/bin/context-mode"), mock.patch("rsi.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 1)
+            args = ["integration", "install", "context-mode", "--agents", "claude"]
+            self.assertEqual(run_cli(args)[0], 1)
+            self.assertIn("claude-code", run.call_args.args[0])
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps({
+                "agents": [{"id":"codex", "status":"PASS", "changes":["secret-marker"],
+                            "checks":[{"name":"mcp", "ok":True}, {"name":"hook-seen", "ok":True, "warn":True}]}]
+            }))
+            args = ["integration", "status", "--check", "--agents", "codex", "--json"]
+            code, out, _ = run_cli(args)
+            self.assertEqual(code, 0)
+            self.assertNotIn("secret-marker", out)
+            self.assertEqual(json.loads(out)["diagnostics"]["codex"]["hook-seen"], "WARN")
+            self.assertIn("--no-input", run.call_args.args[0])
+            run.side_effect = subprocess.TimeoutExpired("doctor", 60)
+            self.assertEqual(run_cli(args)[0], 1)
 
 
 class TestAgentRSI(unittest.TestCase):
@@ -594,7 +726,7 @@ class TestAgentRSI(unittest.TestCase):
                 msg=f"Disallowed `var` declaration found in {js_rel}",
             )
 
-        # All 5 plugin manifests must carry unified AgentRSI brand & version 2.1.0
+        # All 5 plugin manifests must carry unified AgentRSI brand & version 2.2.0
         for manifest_rel in (
             "plugin.json",
             ".codex-plugin/plugin.json",
@@ -605,8 +737,8 @@ class TestAgentRSI(unittest.TestCase):
             manifest = json.loads((REPO_ROOT / manifest_rel).read_text(encoding="utf-8"))
             self.assertEqual(
                 manifest.get("version"),
-                "2.1.0",
-                msg=f"{manifest_rel} expected version 2.1.0, got {manifest.get('version')}",
+                "2.2.0",
+                msg=f"{manifest_rel} expected version 2.2.0, got {manifest.get('version')}",
             )
             self.assertEqual(
                 manifest.get("name"),
@@ -1599,6 +1731,9 @@ class TestAgentRSI(unittest.TestCase):
             _git(author_repo, "push", "origin", "main")
             expected_head_2 = _git(author_repo, "rev-parse", "--short", "HEAD").stdout.strip()
 
+            config = rsi_home / "config.json"
+            rsi.write_text(config, json.dumps({**json.loads(rsi.read_text(config)), "version": "2.1.0"}))
+            rsi.write_text(fake_home / ".codex/config.toml", "# user settings\n")
             code_u2, out_u2, err_u2 = run_cli(
                 ["--root", str(engine), "update", "--home", str(fake_home), "--json"]
             )
@@ -1607,6 +1742,7 @@ class TestAgentRSI(unittest.TestCase):
             self.assertTrue(upd_report_2["ok"], msg=upd_report_2)
             self.assertTrue(upd_report_2["git"]["pulled"])
             self.assertTrue(upd_report_2["git"]["reexeced"])
+            self.assertEqual(upd_report_2["contextModeOffer"]["agents"], ["codex"])
             self.assertEqual(upd_report_2["git"]["afterHead"], expected_head_2)
             self.assertTrue(upd_report_2["selftest"]["ok"])
 

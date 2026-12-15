@@ -47,6 +47,27 @@
    - 终端输出 `SELFTEST PASS (6/6)` 且退出码为 `0`；
    - 运行 `git -C <engine> status --short` 确认只读引擎目录干净无污染。
 
+## Context Mode
+
+仅在用户选择时启用[本地 Engine](https://contextmode.ai/docs/engine/install)。需要 Node.js ≥ 24.15、npm，Windows 还需 Git for Windows。普通安装、同步和升级不会自动启用或更新它。
+
+**老用户升级**沿用 `python ~/.agent-rsi/engine/scripts/rsi.py update`。首次从低于 v2.2 的版本升级且自检通过后，仅对检测到并尚未配置的目标显示安装命令。交互终端出现询问时，回车跳过，输入 `y` 安装。旧版启动器捕获输出时直接显示命令，不等待输入。`--json` 返回 `contextModeOffer`（无提示时为 `null`），Agent 须先向用户说明目标、Hooks 与本地记录，得到明确同意后才安装。`--dry-run` 不消耗提示机会。跳过后仍可随时单独安装。
+
+```sh
+# 首次装配，按需去掉 --dry-run
+python ~/.agent-rsi/engine/scripts/rsi.py bootstrap --agents codex,claude --with-context-mode --dry-run
+
+# 单独为 Claude Code 接入
+python ~/.agent-rsi/engine/scripts/rsi.py integration install context-mode --agents claude
+python ~/.agent-rsi/engine/scripts/rsi.py integration status --check --agents claude --json
+```
+
+- PowerShell 和 Shell 安装脚本分别支持 `-WithContextMode` 与 `--with-context-mode`。默认在自动识别的目标中选择 Codex 和 Claude Code，其他客户端沿用原生流程。指定 `--agents` 可缩小范围。预览不下载、不执行外部命令。
+- 安装复用 PATH 上的 CLI，缺失时执行 `npm install -g context-mode@2.2.20`。随后执行官方 `setup --agents <目标> --yes`，配置 MCP、技能和 Hooks，包括 Codex Hook 信任。重启客户端后在新会话检查 `/ctx-doctor`，用 `/ctx-stats` 查看节省量。插件已有且工作正常时可直接使用。
+- `integration status`、`catalog` 和控制台只检查 CLI 与用户级配置，可能看不到项目局部插件。显式加 `--check` 才调用官方诊断，不自动修复。`hook-seen` 警告表示尚未观测到调用，实际调用一次工具再检查。单独报告集成结果，核心自检 6/6 不代表插件在线。
+- 安装失败返回非零退出码，已完成的核心挂载仍可用。修复环境后可单独重试。卸载前核对官方备份与影响范围，按[客户端卸载说明](https://github.com/mksglu/context-mode/tree/main/docs/install)操作，避免覆盖后续配置。
+- [本地数据](https://contextmode.ai/docs/engine/privacy)可能包含提示词、命令、编辑和工具输出，同仓库的 worktree 共享数据库。复盘限定当前会话，禁止搬运原始数据。AgentRSI 不解析或同步该数据库，不配置托管 Gateway。
+
 ## 后续升级与日常边界说明
 
 - **一键原子升级引擎**：日后用户说「更新 AgentRSI」时，执行单条原子命令 `<py> <engine>/scripts/rsi.py update`（自动完成只读引擎 `git pull --ff-only`、新版 CLI 自更新重载、多端规则与技能同步、安全清理已下线失效技能软链与 6/6 端到端自检），不会影响 `~/.agent-rsi/` 中的任何个人习惯、经验与专属技能，也绝不误删第三方技能。
