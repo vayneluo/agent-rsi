@@ -29,7 +29,7 @@ window.AGENT_RSI_DATA = {
     },
     "promotedWithLineage": 12,
     "lineageRatio": 0.444,
-    "skillCount": 5,
+    "skillCount": 6,
     "ruleBytes": 6472,
     "ruleByteLimit": 24000
   },
@@ -56,8 +56,8 @@ window.AGENT_RSI_DATA = {
       "name": "ask-agent-rsi",
       "path": "skills/ask-agent-rsi/SKILL.md",
       "description": "AgentRSI 全景总管家与多技能协同导航：解答 AgentRSI 使用方法、命令与口令、目录隔离与升级问题，盘点并协调当前业务项目技能、个人进化空间技能与官方内置技能的组合调用。在用户询问如何使用 AgentRSI、盘点可用技能、不确定该加载哪个技能、请求协调多技能工作流或调用 ask-agent-rsi 时触发。",
-      "lines": 69,
-      "bytes": 7343,
+      "lines": 70,
+      "bytes": 7561,
       "softLimit": 120,
       "hardLimit": 150,
       "status": "ok",
@@ -141,6 +141,24 @@ window.AGENT_RSI_DATA = {
         "OBS-20261211-03"
       ],
       "promotedCount": 7,
+      "frontmatterOk": true
+    },
+    {
+      "id": "design-director",
+      "name": "design-director",
+      "path": "skills/design-director/SKILL.md",
+      "description": "Systematic UI design workflow for web apps and admin consoles. Use when building, restyling or reviewing any page, component or style. Auto-picks a style direction from the feature being built, writes the design brief first, then tokens, then runs a screenshot QA loop scaled to the change.",
+      "lines": 101,
+      "bytes": 10551,
+      "softLimit": 120,
+      "hardLimit": 150,
+      "status": "ok",
+      "references": [
+        "skills/design-director/references/checklist.md",
+        "skills/design-director/references/styles.md"
+      ],
+      "promotedIds": [],
+      "promotedCount": 0,
       "frontmatterOk": true
     }
   ],

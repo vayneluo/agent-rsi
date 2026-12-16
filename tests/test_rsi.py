@@ -787,7 +787,7 @@ class TestAgentRSI(unittest.TestCase):
             payload = json.loads(payload_str)
             self.assertEqual(payload["stats"]["total"], 27)
             self.assertEqual(len(payload["observations"]), 27)
-            self.assertEqual(len(payload["skills"]), 5)
+            self.assertEqual(len(payload["skills"]), 6)
             self.assertEqual(payload["skills"][0]["id"], "ask-agent-rsi")
 
             cat_1 = (repo / "skills" / "ask-agent-rsi" / "references" / "engine-catalog.md").read_text(
@@ -2059,6 +2059,7 @@ class TestAgentRSI(unittest.TestCase):
                 "rsi-steward",
                 "openui-workbench",
                 "jira-issue-delivery",
+                "design-director",
             ):
                 self.assertIn(f"`{expected_skill}`", cat_1)
             for expected_cmd in ("`update`", "`catalog`", "`console`"):
@@ -2945,6 +2946,102 @@ class TestAgentRSI(unittest.TestCase):
                 self.assertIn("写入当前项目约定", doc)
                 self.assertIn("记入经验备忘", doc)
                 self.assertNotIn("（建议去向：skill/rule/inbox/local）", doc)
+
+    def test_design_director_builtin_skill_assets_and_multi_agent_mount(self) -> None:
+        skill_dir = REPO_ROOT / "skills" / "design-director"
+        skill_md = skill_dir / "SKILL.md"
+        styles_md = skill_dir / "references" / "styles.md"
+        checklist_md = skill_dir / "references" / "checklist.md"
+        screenshot_mjs = skill_dir / "scripts" / "screenshot.mjs"
+
+        for required in (skill_md, styles_md, checklist_md, screenshot_mjs):
+            self.assertTrue(required.is_file(), msg=f"Missing design-director asset: {required}")
+
+        raw = skill_md.read_text(encoding="utf-8")
+        meta, _ = rsi.parse_frontmatter(raw)
+        self.assertEqual(meta.get("name"), "design-director")
+        self.assertTrue(meta.get("description"))
+        self.assertLessEqual(len(raw.splitlines()), rsi.SKILL_SOFT_LINE_LIMIT)
+        self.assertIn("design-director", rsi.CORE_ENGINE_SKILLS)
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            engine = clone_repo_subset(base / "engine")
+            fake_home = base / "home"
+            fake_home.mkdir()
+            rsi_home = fake_home / ".agent-rsi"
+
+            code_b, _, err_b = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "bootstrap",
+                    "--home",
+                    str(fake_home),
+                    "--agents",
+                    "all",
+                ]
+            )
+            self.assertEqual(code_b, 0, msg=err_b)
+
+            for link_path in (
+                fake_home / ".agents" / "skills" / "design-director",
+                fake_home / ".claude" / "skills" / "design-director",
+            ):
+                self.assertTrue(
+                    rsi.is_link_or_junction(link_path),
+                    msg=f"Missing skill link: {link_path}",
+                )
+                self.assertTrue(
+                    rsi.same_resolved_path(link_path, engine / "skills" / "design-director"),
+                    msg=f"Unexpected target for {link_path}",
+                )
+            self.assertTrue(
+                (
+                    fake_home
+                    / ".gemini"
+                    / "config"
+                    / "plugins"
+                    / "agent-rsi"
+                    / "skills"
+                    / "design-director"
+                    / "SKILL.md"
+                ).is_file()
+            )
+
+            code_c, out_c, err_c = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "catalog",
+                    "--home",
+                    str(fake_home),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code_c, 0, msg=err_c)
+            cat_payload = json.loads(out_c)
+            eff_ids = [s["id"] for s in cat_payload["effectiveSkills"]]
+            self.assertIn("design-director", eff_ids)
+
+            code_s, out_s, err_s = run_cli(
+                [
+                    "--root",
+                    str(engine),
+                    "--rsi-home",
+                    str(rsi_home),
+                    "selftest",
+                    "--home",
+                    str(fake_home),
+                    "--json",
+                ]
+            )
+            self.assertEqual(code_s, 0, msg=err_s)
+            self.assertTrue(json.loads(out_s)["ok"])
 
 
 if __name__ == "__main__":

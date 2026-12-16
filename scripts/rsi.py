@@ -72,6 +72,7 @@ CORE_ENGINE_SKILLS: tuple[str, ...] = (
     "rsi-steward",
     "openui-workbench",
     "jira-issue-delivery",
+    "design-director",
 )
 ENGINE_CATALOG_REL = "skills/ask-agent-rsi/references/engine-catalog.md"
 CORE_OUI_TEMPLATES: tuple[str, ...] = (
@@ -119,6 +120,7 @@ TICKET_ALLOWLIST: frozenset[str] = frozenset(
         "ADR",
         "RSI",
         "UI",
+        "SKU",
         "L1",
         "L2",
         "L3",
@@ -223,6 +225,7 @@ PREFERRED_SKILL_ORDER: tuple[str, ...] = (
     "rsi-steward",
     "openui-workbench",
     "jira-issue-delivery",
+    "design-director",
 )
 
 # ---------------------------------------------------------------------------

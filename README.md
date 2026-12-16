@@ -78,6 +78,7 @@ python ~/.agent-rsi/engine/scripts/rsi.py integration status --check --agents co
 | [`skills/rsi-steward/`](skills/rsi-steward/SKILL.md) | 日常经验采样暂存、定期批量复盘、自动防泄密校验、归档与跨端同源巡检。 |
 | [`skills/openui-workbench/`](skills/openui-workbench/SKILL.md) | 零后端 OpenUI 交互拍板沙盘编译器，将复杂方案对比或页面改版编译为带回执栏的单文件 HTML。 |
 | [`skills/jira-issue-delivery/`](skills/jira-issue-delivery/SKILL.md) | 工单多模态核对、关联前置单排查、隔离工作树实现、独立代码审查与发布核对协同。 |
+| [`skills/design-director/`](skills/design-director/SKILL.md) | 系统化前端 UI 设计与视觉 QA 工作流：内置 12 套风格预设，按模块自动定调、先写 Design Brief 与 Design Tokens，再按改动规模执行截图视觉验收闭环。 |
 | [`templates/`](templates/) | 架构决策模板与 3 套零后端 OpenUI Lang 交互沙盘模板（`templates/openui/*.oui`）。 |
 
 ## 日常个人空间命令（只读写 `~/.agent-rsi/`）
